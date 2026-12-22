@@ -319,7 +319,6 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
     fun setAlertsEnabled(enabled: Boolean) {
         val context = getApplication<Application>()
         val allowed = !enabled || SignalAlerts.canNotify(context)
-        SignalAlerts.setEnabled(context, enabled && allowed)
         _uiState.update {
             it.copy(
                 alertsEnabled = enabled && allowed,
@@ -330,6 +329,9 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             )
         }
+        // The worker may start immediately and reads this setting from storage.
+        configStore.save(_uiState.value.toConfig())
+        SignalAlerts.setEnabled(context, enabled && allowed)
     }
 
     fun updateSimMode(mode: String) {
@@ -465,7 +467,8 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 }
             } finally {
-                _uiState.update { if (it.isCalibrating) it.copy(isCalibrating = false) else it }
+                // A cancelled run may finish after its replacement has started; only the current run owns the flag.
+                if (calibrationJob === coroutineContext[Job]) _uiState.update { it.copy(isCalibrating = false) }
             }
         }
     }
