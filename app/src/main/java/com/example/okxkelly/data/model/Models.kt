@@ -32,7 +32,9 @@ data class SimMetrics(
     val averageWinRatio: Double,
     val averageLossRatio: Double,
     val b: Double, // Reward to Risk ratio
-    val kellyFraction: Double // Suggested Kelly fraction (f*)
+    val kellyFraction: Double, // Kelly fraction used for sizing, shrunk for sample size
+    val rawKellyFraction: Double = kellyFraction, // Textbook f* before shrinkage
+    val expectancy: Double = 0.0 // Average net profit ratio per closed trade
 )
 
 data class CapitalPoint(
@@ -46,6 +48,29 @@ data class OkxCandleResponse(
     val msg: String? = null,
     val data: List<List<String>> = emptyList()
 )
+
+@Serializable
+data class OkxTickerResponse(val code: String, val msg: String? = null, val data: List<OkxTicker> = emptyList())
+
+@Serializable
+data class OkxTicker(
+    val instId: String,
+    val last: String = "",
+    val open24h: String = "",
+    val volCcy24h: String = ""
+)
+
+@Serializable
+data class OkxBookResponse(val code: String, val msg: String? = null, val data: List<OkxBook> = emptyList())
+
+@Serializable
+data class OkxBook(val asks: List<List<String>> = emptyList(), val bids: List<List<String>> = emptyList())
+
+@Serializable
+data class OkxFundingResponse(val code: String, val msg: String? = null, val data: List<OkxFunding> = emptyList())
+
+@Serializable
+data class OkxFunding(val fundingRate: String = "")
 
 // Gemini API data classes
 @Serializable

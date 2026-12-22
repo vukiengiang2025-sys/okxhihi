@@ -16,6 +16,12 @@ object KellyStrategy {
     const val RSI_PERIODS = 14
     const val OVERSOLD_LEVEL = 30.0
     const val MIN_ENTRY_INDEX = RSI_PERIODS + 2
+    const val KELLY_PRIOR_TRADES = 20.0
+    const val MAX_COST_PER_SIDE = 0.05
+
+    /** Bars fetched per live tick. Wilder RSI remembers its seed, so a short window disagrees with the backtest. */
+    const val LIVE_CANDLE_LIMIT = 300
+    const val MIN_LIVE_CANDLES = 100
 
     /** Sorts bars and only collapses same-timestamp duplicates when their OHLC data agrees. */
     fun normalizeCandles(candles: List<Candle>): List<Candle> {
@@ -102,6 +108,17 @@ object KellyStrategy {
         }
     }
 
+    /** Net profit ratio after paying [costPerSide] (fee + slippage) on both entry and exit notional. */
+    fun netRatio(grossRatio: Double, costPerSide: Double): Double {
+        require(costPerSide.isFinite() && costPerSide in 0.0..MAX_COST_PER_SIDE) { "Cost per side must be between 0% and 5%" }
+        return (1.0 + grossRatio) * (1.0 - costPerSide) / (1.0 + costPerSide) - 1.0
+    }
+
+    /** Entry decision shared by backtest and live simulation. [signalIndex] is the bar that has just closed. */
+    fun isEntrySignal(candles: List<Candle>, rsi: DoubleArray, signalIndex: Int, regimeFilter: Boolean): Boolean =
+        crossedAboveOversold(rsi, signalIndex) &&
+            (!regimeFilter || RegimeDetector.detect(candles, signalIndex)?.isTrend == false)
+
     fun backtestStrategy(
         candles: List<Candle>,
         tpPercent: Double = 0.02,
@@ -113,12 +130,15 @@ object KellyStrategy {
      * Signals are known only after bar close and enter at the next bar's open.
      * TP/SL are then evaluated against that entry bar's range. An exit prevents
      * a same-bar re-entry, matching the forward simulator's execution convention.
+     * Reported profit ratios are net of [costPerSide].
      */
     fun backtestDetailed(
         candles: List<Candle>,
         tpPercent: Double = 0.02,
         slPercent: Double = 0.01,
-        expectedIntervalMillis: Long? = null
+        expectedIntervalMillis: Long? = null,
+        costPerSide: Double = 0.0,
+        regimeFilter: Boolean = false
     ): BacktestResult {
         require(tpPercent.isFinite() && tpPercent in 0.0001..0.5) { "Take profit must be between 0.01% and 50%" }
         require(slPercent.isFinite() && slPercent in 0.0001..0.5) { "Stop loss must be between 0.01% and 50%" }
@@ -135,45 +155,53 @@ object KellyStrategy {
 
         for (index in MIN_ENTRY_INDEX until bars.size) {
             val candle = bars[index]
-            if (openTrade == null && crossedAboveOversold(rsi, index - 1)) {
+            // The previous bar's close is the latest information available at this bar's open.
+            if (openTrade == null && isEntrySignal(bars, rsi, index - 1, regimeFilter)) {
                 openTrade = Trade(type = "BUY", entryPrice = candle.open, entryTime = candle.timestamp)
             }
 
-            val activeTrade = openTrade
-            if (activeTrade != null) {
-                val realizedRatio = exitRatioOnCandle(activeTrade.entryPrice, candle, tpPercent, slPercent)
-                if (realizedRatio != null) {
-                    val won = realizedRatio > 0.0
-                    closedTrades += activeTrade.copy(
-                        exitPrice = activeTrade.entryPrice * (1.0 + realizedRatio),
-                        profitRatio = realizedRatio,
-                        won = won,
-                        exitTime = candle.timestamp
-                    )
-                    openTrade = null
-                }
-            }
-
-            // The current bar's close can only trigger an entry on the next bar.
+            val activeTrade = openTrade ?: continue
+            val grossRatio = exitRatioOnCandle(activeTrade.entryPrice, candle, tpPercent, slPercent) ?: continue
+            closedTrades += closeTrade(activeTrade, grossRatio, costPerSide, candle.timestamp)
+            openTrade = null
         }
+        return BacktestResult(computeMetrics(closedTrades, tpPercent, slPercent, costPerSide), closedTrades, openTrade)
+    }
 
-        val wins = closedTrades.count { it.won == true }
-        val losses = closedTrades.size - wins
-        val winRate = if (closedTrades.isNotEmpty()) wins.toDouble() / closedTrades.size else 0.0
-        val averageWin = if (wins > 0) closedTrades.filter { it.won == true }.mapNotNull { it.profitRatio }.average() else tpPercent
-        val averageLoss = if (losses > 0) closedTrades.filter { it.won == false }.mapNotNull { it.profitRatio }.map(::abs).average() else slPercent
+    fun closeTrade(trade: Trade, grossRatio: Double, costPerSide: Double, exitTime: Long): Trade {
+        val net = netRatio(grossRatio, costPerSide)
+        return trade.copy(
+            exitPrice = trade.entryPrice * (1.0 + grossRatio),
+            profitRatio = net,
+            won = net > 0.0,
+            exitTime = exitTime
+        )
+    }
+
+    /**
+     * Kelly statistics from net trade results. f* is shrunk by n / (n + [KELLY_PRIOR_TRADES]), which equals
+     * adding that many pseudo-trades at the break-even win rate, so a small sample cannot justify a large bet.
+     */
+    fun computeMetrics(trades: List<Trade>, tpPercent: Double, slPercent: Double, costPerSide: Double): SimMetrics {
+        val ratios = trades.mapNotNull { it.profitRatio }
+        val winning = ratios.filter { it > 0.0 }
+        val losing = ratios.filter { it <= 0.0 }
+        val winRate = if (ratios.isNotEmpty()) winning.size.toDouble() / ratios.size else 0.0
+        val averageWin = if (winning.isNotEmpty()) winning.average() else netRatio(tpPercent, costPerSide).coerceAtLeast(0.0)
+        val averageLoss = if (losing.isNotEmpty()) abs(losing.average()) else abs(netRatio(-slPercent, costPerSide))
         val b = if (averageLoss > 0.0) averageWin / averageLoss else 0.0
-        val rawKelly = if (closedTrades.isNotEmpty() && b > 0.0) winRate - ((1.0 - winRate) / b) else 0.0
-        val metrics = SimMetrics(
-            totalTrades = closedTrades.size,
-            wins = wins,
-            losses = losses,
+        val rawKelly = if (ratios.isNotEmpty() && b > 0.0) (winRate - (1.0 - winRate) / b).coerceIn(0.0, 1.0) else 0.0
+        return SimMetrics(
+            totalTrades = ratios.size,
+            wins = winning.size,
+            losses = losing.size,
             winRate = winRate,
             averageWinRatio = averageWin,
             averageLossRatio = averageLoss,
             b = b,
-            kellyFraction = rawKelly.coerceIn(0.0, 1.0)
+            kellyFraction = rawKelly * ratios.size / (ratios.size + KELLY_PRIOR_TRADES),
+            rawKellyFraction = rawKelly,
+            expectancy = if (ratios.isNotEmpty()) ratios.average() else 0.0
         )
-        return BacktestResult(metrics, closedTrades, openTrade)
     }
 }

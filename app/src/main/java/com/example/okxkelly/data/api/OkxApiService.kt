@@ -1,7 +1,10 @@
 package com.example.okxkelly.data.api
 
 import com.example.okxkelly.data.model.Candle
+import com.example.okxkelly.data.model.OkxBookResponse
 import com.example.okxkelly.data.model.OkxCandleResponse
+import com.example.okxkelly.data.model.OkxFundingResponse
+import com.example.okxkelly.data.model.OkxTickerResponse
 import retrofit2.http.GET
 import retrofit2.http.Query
 
@@ -20,6 +23,15 @@ interface OkxApiService {
         @Query("limit") limit: Int = 300,
         @Query("after") after: String? = null
     ): OkxCandleResponse
+
+    @GET("api/v5/market/tickers")
+    suspend fun getTickers(@Query("instType") instType: String = "SPOT"): OkxTickerResponse
+
+    @GET("api/v5/market/books")
+    suspend fun getBook(@Query("instId") instId: String, @Query("sz") size: Int = 100): OkxBookResponse
+
+    @GET("api/v5/public/funding-rate")
+    suspend fun getFundingRate(@Query("instId") instId: String): OkxFundingResponse
 }
 
 fun parseOkxCandle(row: List<String>): Candle? {
