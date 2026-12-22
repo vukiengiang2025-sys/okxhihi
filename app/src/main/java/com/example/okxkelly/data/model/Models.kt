@@ -32,7 +32,9 @@ data class SimMetrics(
     val averageWinRatio: Double,
     val averageLossRatio: Double,
     val b: Double, // Reward to Risk ratio
-    val kellyFraction: Double // Suggested Kelly fraction (f*)
+    val kellyFraction: Double, // Kelly fraction used for sizing, shrunk for sample size
+    val rawKellyFraction: Double = kellyFraction, // Textbook f* before shrinkage
+    val expectancy: Double = 0.0 // Average net profit ratio per closed trade
 )
 
 data class CapitalPoint(

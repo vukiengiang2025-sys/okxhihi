@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -51,6 +52,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -65,6 +67,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -76,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.okxkelly.ui.components.EquityChart
+import com.example.okxkelly.ui.components.EvaluationCard
 import com.example.okxkelly.ui.components.SettingsDialog
 import com.example.okxkelly.ui.components.TradeLogItem
 import com.example.okxkelly.ui.theme.BgDark
@@ -184,6 +188,9 @@ fun SimulatorScreen(
                     onCapitalChange = { viewModel.updateStartCapital(it) },
                     onTpChange = { viewModel.updateTpPercent(it) },
                     onSlChange = { viewModel.updateSlPercent(it) },
+                    onFeeChange = { viewModel.updateFeePercent(it) },
+                    onSlippageChange = { viewModel.updateSlippagePercent(it) },
+                    onRegimeFilterChange = { viewModel.updateRegimeFilter(it) },
                     onKellyMultiplierChange = { viewModel.updateKellyMultiplier(it) },
                     onSimModeChange = { viewModel.updateSimMode(it) },
                     onMaxTradesChange = { viewModel.updateMaxTrades(it) }
@@ -209,6 +216,17 @@ fun SimulatorScreen(
                     currentCapital = state.currentCapital
                 )
                 Spacer(modifier = Modifier.height(16.dp))
+            }
+
+            state.evaluation?.let { evaluation ->
+                item {
+                    EvaluationCard(
+                        evaluation = evaluation,
+                        monteCarlo = state.monteCarlo,
+                        impliedLeverage = state.impliedLeverage
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
             }
 
             // Interactive Equity Chart
@@ -463,6 +481,9 @@ private fun ParametersCard(
     onCapitalChange: (Double) -> Unit,
     onTpChange: (String) -> Unit,
     onSlChange: (String) -> Unit,
+    onFeeChange: (String) -> Unit,
+    onSlippageChange: (String) -> Unit,
+    onRegimeFilterChange: (Boolean) -> Unit,
     onKellyMultiplierChange: (Double) -> Unit,
     onSimModeChange: (String) -> Unit,
     onMaxTradesChange: (Int) -> Unit
@@ -638,6 +659,68 @@ private fun ParametersCard(
                     unfocusedTextColor = TextPrimary
                 )
             )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Chi phí giao dịch
+        Row(modifier = Modifier.fillMaxWidth()) {
+            OutlinedTextField(
+                value = state.feePercentStr,
+                onValueChange = onFeeChange,
+                label = { Text("Phí mỗi chiều (%)", fontSize = 11.sp) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                enabled = !state.isRunning,
+                singleLine = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("input_fee"),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = LimeAccent,
+                    unfocusedBorderColor = BorderDark,
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary
+                )
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            OutlinedTextField(
+                value = state.slippagePercentStr,
+                onValueChange = onSlippageChange,
+                label = { Text("Trượt giá mỗi chiều (%)", fontSize = 11.sp) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                enabled = !state.isRunning,
+                singleLine = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("input_slippage"),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = LimeAccent,
+                    unfocusedBorderColor = BorderDark,
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary
+                )
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .toggleable(
+                    value = state.regimeFilter,
+                    enabled = !state.isRunning,
+                    role = Role.Switch,
+                    onValueChange = onRegimeFilterChange
+                )
+                .testTag("regime_filter_switch"),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Lọc theo regime", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text("Chỉ vào lệnh khi thị trường đi ngang; cần hơn 200 nến", color = TextSecondary, fontSize = 11.sp)
+            }
+            Switch(checked = state.regimeFilter, onCheckedChange = null, enabled = !state.isRunning)
         }
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -842,7 +925,7 @@ private fun KellyMetricsRow(
                 Text(text = metrics?.let { String.format(Locale.US, "%.2f", it.b) } ?: "--", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(text = "Kelly đầy đủ (f*)", color = LimeAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(text = "Kelly co theo mẫu", color = LimeAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(text = metrics?.let { String.format(Locale.US, "%.2f%%", it.kellyFraction * 100) } ?: "--", color = LimeAccent, fontSize = 20.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace)
             }

@@ -18,7 +18,12 @@ import com.example.okxkelly.data.model.GeminiRequest
 import com.example.okxkelly.data.model.SimMetrics
 import com.example.okxkelly.data.model.Trade
 import com.example.okxkelly.domain.KellyStrategy
+import com.example.okxkelly.domain.MonteCarlo
+import com.example.okxkelly.domain.MonteCarloResult
+import com.example.okxkelly.domain.StrategyEvaluation
+import com.example.okxkelly.domain.StrategyEvaluator
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +32,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -42,10 +48,15 @@ data class SimulatorUiState(
     val startCapital: Double = 1000.0,
     val tpPercentStr: String = "2.0",
     val slPercentStr: String = "1.0",
+    val feePercentStr: String = "0.10",
+    val slippagePercentStr: String = "0.02",
+    val regimeFilter: Boolean = false,
     val kellyMultiplier: Double = 0.5,
     val simMode: String = "continuous", // "continuous", "single", "limited"
     val maxTrades: Int = 5,
     val metrics: SimMetrics? = null,
+    val evaluation: StrategyEvaluation? = null,
+    val monteCarlo: MonteCarloResult? = null,
     val isRunning: Boolean = false,
     val currentCapital: Double = 1000.0,
     val capitalHistory: List<CapitalPoint> = emptyList(),
@@ -61,7 +72,25 @@ data class SimulatorUiState(
     val userNotice: String? = null,
     val showSettings: Boolean = false,
     val geminiApiKey: String = ""
-)
+) {
+    /** Fee plus slippage per side as a ratio, or null when either input is invalid. */
+    val costPerSide: Double?
+        get() {
+            val fee = feePercentStr.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: return null
+            val slippage = slippagePercentStr.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: return null
+            return ((fee + slippage) / 100.0).takeIf { it <= KellyStrategy.MAX_COST_PER_SIDE }
+        }
+
+    /** Position notional divided by capital implied by the current Kelly sizing. */
+    val impliedLeverage: Double?
+        get() = metrics?.takeIf { it.averageLossRatio > 0.0 }?.let { it.kellyFraction * kellyMultiplier / it.averageLossRatio }
+
+    fun hasSameBacktestConfig(other: SimulatorUiState): Boolean =
+        instId == other.instId && bar == other.bar && historyLimit == other.historyLimit &&
+            tpPercentStr == other.tpPercentStr && slPercentStr == other.slPercentStr &&
+            feePercentStr == other.feePercentStr && slippagePercentStr == other.slippagePercentStr &&
+            regimeFilter == other.regimeFilter
+}
 
 class SimulatorViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -97,6 +126,7 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
     private var simulationJob: Job? = null
     private var calibrationJob: Job? = null
     private var analysisJob: Job? = null
+    private var monteCarloJob: Job? = null
     private var tradeCount = 0
     private var consecutiveApiFailures = 0
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
@@ -105,9 +135,12 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
         if (_uiState.value.isRunning) return
         val wasCalibrating = _uiState.value.isCalibrating
         if (wasCalibrating) calibrationJob?.cancel()
+        monteCarloJob?.cancel()
         _uiState.update { current ->
             transform(current).copy(
                 metrics = null,
+                evaluation = null,
+                monteCarlo = null,
                 liveCandles = emptyList(),
                 isCalibrating = false,
                 userNotice = if (wasCalibrating) {
@@ -136,8 +169,35 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun updateSlPercent(value: String) = invalidateCalibration { it.copy(slPercentStr = value) }
 
+    fun updateFeePercent(value: String) = invalidateCalibration { it.copy(feePercentStr = value) }
+
+    fun updateSlippagePercent(value: String) = invalidateCalibration { it.copy(slippagePercentStr = value) }
+
+    fun updateRegimeFilter(enabled: Boolean) = invalidateCalibration { it.copy(regimeFilter = enabled) }
+
     fun updateKellyMultiplier(value: Double) {
-        if (value.isFinite() && value in 0.0..1.0 && !_uiState.value.isRunning) _uiState.update { it.copy(kellyMultiplier = value) }
+        if (value.isFinite() && value in 0.0..1.0 && !_uiState.value.isRunning) {
+            _uiState.update { it.copy(kellyMultiplier = value) }
+            refreshMonteCarlo()
+        }
+    }
+
+    private fun refreshMonteCarlo() {
+        monteCarloJob?.cancel()
+        val state = _uiState.value
+        val evaluation = state.evaluation
+        _uiState.update { it.copy(monteCarlo = null) }
+        if (evaluation == null) return
+        monteCarloJob = viewModelScope.launch {
+            val result = withContext(Dispatchers.Default) {
+                MonteCarlo.simulate(
+                    trades = evaluation.closedTrades,
+                    riskFraction = evaluation.training.kellyFraction * state.kellyMultiplier,
+                    lossRatio = evaluation.training.averageLossRatio
+                )
+            }
+            _uiState.update { if (it.evaluation === evaluation) it.copy(monteCarlo = result) else it }
+        }
     }
 
     fun updateSimMode(mode: String) {
@@ -174,6 +234,8 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
                 it.copy(
                     isCalibrating = true,
                     metrics = null,
+                    evaluation = null,
+                    monteCarlo = null,
                     liveCandles = emptyList(),
                     userNotice = "Đang tải ${state.historyLimit} nến lịch sử công khai từ OKX..."
                 )
@@ -203,7 +265,7 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 val candles = KellyStrategy.normalizeCandles(history.candles)
                 val latestState = _uiState.value
-                if (latestState.instId != state.instId || latestState.bar != state.bar || latestState.historyLimit != state.historyLimit || latestState.tpPercentStr != state.tpPercentStr || latestState.slPercentStr != state.slPercentStr) {
+                if (!latestState.hasSameBacktestConfig(state)) {
                     _uiState.update { it.copy(isCalibrating = false, userNotice = "Cấu hình đã thay đổi trong lúc tải; kết quả cũ bị bỏ qua. Hãy chạy lại.") }
                     return@launch
                 }
@@ -224,10 +286,13 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
                 val slPct = state.slPercentStr.toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.01..50.0 }
                     ?: error("Stop loss phải nằm trong khoảng 0,01%–50%")
                 val expectedInterval = OkxIntervals.intervalMillis(state.bar) ?: error("Khung nến không hợp lệ")
-                val backtest = KellyStrategy.backtestDetailed(candles, tpPct / 100.0, slPct / 100.0, expectedInterval)
-                val metrics = backtest.metrics
+                val costPerSide = state.costPerSide ?: error("Phí và trượt giá phải từ 0%, tổng tối đa 5% mỗi chiều")
+                val evaluation = withContext(Dispatchers.Default) {
+                    StrategyEvaluator.evaluate(candles, tpPct / 100.0, slPct / 100.0, expectedInterval, costPerSide, state.regimeFilter)
+                }
+                val metrics = evaluation.training
                 val current = _uiState.value
-                if (current.instId != state.instId || current.bar != state.bar || current.historyLimit != state.historyLimit || current.tpPercentStr != state.tpPercentStr || current.slPercentStr != state.slPercentStr) {
+                if (!current.hasSameBacktestConfig(state)) {
                     _uiState.update { it.copy(isCalibrating = false, metrics = null, userNotice = "Thông số đã đổi trong lúc hiệu chuẩn; hãy chạy lại.") }
                     return@launch
                 }
@@ -235,13 +300,19 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
                     it.copy(
                         isCalibrating = false,
                         metrics = metrics,
+                        evaluation = evaluation,
                         userNotice = buildString {
                             if (metrics.totalTrades == 0) {
-                                append("Backtest hoàn tất nhưng mẫu ${candles.size} nến không tạo lệnh đóng nào; Kelly=0 nên không thể chạy mô phỏng. Hãy thử khung thời gian khác hoặc chạy lại sau.")
+                                append("Backtest hoàn tất nhưng phần tính Kelly (70% đầu của ${candles.size} nến) không có lệnh đóng nào; Kelly=0 nên không thể chạy mô phỏng. Hãy thử khung thời gian khác hoặc chạy lại sau.")
                             } else {
-                                append("Backtest hoàn tất từ ${metrics.totalTrades} lệnh đóng: WinRate ${(metrics.winRate * 100).toInt()}%, Kelly f* ${(metrics.kellyFraction * 100).toInt()}%.")
+                                append("Backtest hoàn tất từ ${metrics.totalTrades} lệnh đóng, đã trừ phí: WinRate ${(metrics.winRate * 100).toInt()}%, Kelly ${String.format(Locale.US, "%.1f", metrics.kellyFraction * 100)}%.")
+                                if (evaluation.validation.totalTrades == 0) {
+                                    append(" Phần kiểm chứng không có lệnh nào nên chưa thể đánh giá.")
+                                } else if (evaluation.validation.expectancy <= 0.0) {
+                                    append(" CẢNH BÁO: chiến lược lỗ trên phần kiểm chứng, lợi thế có thể chỉ là ngẫu nhiên.")
+                                }
                                 if (metrics.totalTrades < 30) append(" Mẫu dưới 30 lệnh nên ước lượng Kelly rất nhiễu; chỉ xem là tham khảo.")
-                                if (backtest.openTrade != null) append(" Còn 1 lệnh chưa đóng ở cuối mẫu; lệnh này không nằm trong Kelly.")
+                                if (evaluation.openTrade != null) append(" Còn 1 lệnh chưa đóng ở cuối mẫu; lệnh này không nằm trong Kelly.")
                             }
                             append(" Mẫu dữ liệu: ${candles.size}/${state.historyLimit} nến.")
                             if (history.historyExhausted && candles.size < state.historyLimit) {
@@ -250,6 +321,7 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                     )
                 }
+                refreshMonteCarlo()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -275,8 +347,8 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
         val metrics = state.metrics
         val tpPct = state.tpPercentStr.toDoubleOrNull()
         val slPct = state.slPercentStr.toDoubleOrNull()
-        if (state.startCapital <= 0.0 || !state.startCapital.isFinite() || tpPct == null || tpPct !in 0.01..50.0 || slPct == null || slPct !in 0.01..50.0 || !state.kellyMultiplier.isFinite() || state.kellyMultiplier <= 0.0 || state.kellyMultiplier > 1.0) {
-            _uiState.update { it.copy(userNotice = "Vui lòng kiểm tra vốn, TP/SL (0,01%–50%) và hệ số Kelly trước khi chạy.") }
+        if (state.startCapital <= 0.0 || !state.startCapital.isFinite() || tpPct == null || tpPct !in 0.01..50.0 || slPct == null || slPct !in 0.01..50.0 || state.costPerSide == null || !state.kellyMultiplier.isFinite() || state.kellyMultiplier <= 0.0 || state.kellyMultiplier > 1.0) {
+            _uiState.update { it.copy(userNotice = "Vui lòng kiểm tra vốn, TP/SL (0,01%–50%), phí/trượt giá và hệ số Kelly trước khi chạy.") }
             return
         }
         if (metrics == null || !metrics.kellyFraction.isFinite() || metrics.kellyFraction !in 0.0000001..1.0) {
@@ -332,12 +404,12 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
         val state = _uiState.value
         try {
             val interval = OkxIntervals.intervalMillis(state.bar) ?: error("Unsupported candle interval")
-            val response = NetworkClients.okxService.getCandles(state.instId, state.bar, limit = 50)
+            val response = NetworkClients.okxService.getCandles(state.instId, state.bar, limit = KellyStrategy.LIVE_CANDLE_LIMIT)
             if (response.code != "0") error(response.msg ?: "OKX API error (${response.code})")
             val candles = KellyStrategy.normalizeCandles(
                 response.data.mapNotNull { parseOkxCandle(it) }.filter { it.confirm }
             )
-            if (candles.size < 16) error("Không đủ nến đã xác nhận để tính RSI")
+            if (candles.size < KellyStrategy.MIN_LIVE_CANDLES) error("Cần ít nhất ${KellyStrategy.MIN_LIVE_CANDLES} nến đã xác nhận để RSI khớp với backtest (nhận ${candles.size})")
             consecutiveApiFailures = 0
 
             if (lastProcessedCandleTimestamp == Long.MIN_VALUE) {
@@ -364,6 +436,7 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
             val rsi = KellyStrategy.calculateRSI(candles, 14)
             val tp = (state.tpPercentStr.toDoubleOrNull() ?: return) / 100.0
             val sl = (state.slPercentStr.toDoubleOrNull() ?: return) / 100.0
+            val costPerSide = state.costPerSide ?: return
             val metrics = state.metrics ?: return
             if (!metrics.kellyFraction.isFinite() || metrics.kellyFraction !in 0.0000001..1.0) error("Kelly fraction is invalid")
             var openTrade = state.openTrade
@@ -380,17 +453,18 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
                 val index = candles.indexOfFirst { it.timestamp == candle.timestamp }
                 // A crossover is known at the previous candle close, so fill at this candle's open.
                 // A position opened here is then exposed to this candle's full high/low range.
-                if (openTrade == null && index >= KellyStrategy.MIN_ENTRY_INDEX && KellyStrategy.crossedAboveOversold(rsi, index - 1)) {
+                if (openTrade == null && index >= KellyStrategy.MIN_ENTRY_INDEX && KellyStrategy.isEntrySignal(candles, rsi, index - 1, state.regimeFilter)) {
                     openTrade = Trade(type = "BUY", entryPrice = candle.open, entryTime = candle.timestamp)
                 }
                 val activeTrade = openTrade
                 if (activeTrade != null) {
-                    val realizedRatio = KellyStrategy.exitRatioOnCandle(activeTrade.entryPrice, candle, tp, sl)
-                    if (realizedRatio != null) {
-                        val won = realizedRatio > 0.0
-                        val exit = activeTrade.entryPrice * (1.0 + realizedRatio)
+                    val grossRatio = KellyStrategy.exitRatioOnCandle(activeTrade.entryPrice, candle, tp, sl)
+                    if (grossRatio != null) {
+                        val closed = KellyStrategy.closeTrade(activeTrade, grossRatio, costPerSide, candle.timestamp)
+                        val netRatio = closed.profitRatio ?: error("Closed trade has no result")
+                        val won = closed.won == true
                         val riskBudget = capital * metrics.kellyFraction * state.kellyMultiplier
-                        val pnl = if (won) riskBudget * (tp / sl) else -riskBudget
+                        val pnl = riskBudget * netRatio / metrics.averageLossRatio
                         val nextCapital = capital + pnl
                         if (!riskBudget.isFinite() || riskBudget <= 0.0 || !pnl.isFinite() || !nextCapital.isFinite()) {
                             shouldStop = true
@@ -399,7 +473,7 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                         capital = nextCapital.coerceAtLeast(0.0)
                         tradeCount++
-                        completedTrades.add(0, activeTrade.copy(exitPrice = exit, profitRatio = realizedRatio, won = won, exitTime = candle.timestamp))
+                        completedTrades.add(0, closed)
                         if (completedTrades.size > MAX_RECENT_TRADES) completedTrades.removeAt(completedTrades.lastIndex)
                         totalClosedTrades++
                         if (won) totalWins++ else totalLosses++
@@ -490,6 +564,8 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
                 - Lệnh Thắng / Thua: $wins / $losses
                 - Tỷ lệ Thắng (Win Rate): ${String.format(Locale.US, "%.1f", winRate)}%
                 - Hệ số Kelly đã dùng: ${state.kellyMultiplier}x
+                - Phí + trượt giá mỗi chiều: ${String.format(Locale.US, "%.3f", (state.costPerSide ?: 0.0) * 100)}% (lãi/lỗ đã trừ)
+                - Kỳ vọng mỗi lệnh trên phần kiểm chứng: ${state.evaluation?.validation?.let { String.format(Locale.US, "%.3f%% (%d lệnh)", it.expectancy * 100, it.totalTrades) } ?: "không có"}
                 
                 Yêu cầu:
                 1. Đánh giá mức độ hiệu quả của phương pháp Kelly trong đợt giả lập này. (Công thức có phát huy tác dụng bảo vệ vốn / tối ưu lợi nhuận không?)
@@ -539,5 +615,6 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
         simulationJob?.cancel()
         calibrationJob?.cancel()
         analysisJob?.cancel()
+        monteCarloJob?.cancel()
     }
 }
