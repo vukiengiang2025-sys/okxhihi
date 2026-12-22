@@ -49,6 +49,29 @@ data class OkxCandleResponse(
     val data: List<List<String>> = emptyList()
 )
 
+@Serializable
+data class OkxTickerResponse(val code: String, val msg: String? = null, val data: List<OkxTicker> = emptyList())
+
+@Serializable
+data class OkxTicker(
+    val instId: String,
+    val last: String = "",
+    val open24h: String = "",
+    val volCcy24h: String = ""
+)
+
+@Serializable
+data class OkxBookResponse(val code: String, val msg: String? = null, val data: List<OkxBook> = emptyList())
+
+@Serializable
+data class OkxBook(val asks: List<List<String>> = emptyList(), val bids: List<List<String>> = emptyList())
+
+@Serializable
+data class OkxFundingResponse(val code: String, val msg: String? = null, val data: List<OkxFunding> = emptyList())
+
+@Serializable
+data class OkxFunding(val fundingRate: String = "")
+
 // Gemini API data classes
 @Serializable
 data class GeminiRequest(

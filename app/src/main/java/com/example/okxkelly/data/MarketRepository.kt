@@ -1,0 +1,110 @@
+package com.example.okxkelly.data
+
+import com.example.okxkelly.data.api.OkxApiService
+import com.example.okxkelly.data.api.parseOkxCandle
+import com.example.okxkelly.data.model.Candle
+import com.example.okxkelly.data.model.OkxTicker
+import com.example.okxkelly.domain.BookLevel
+import com.example.okxkelly.domain.KellyStrategy
+import com.example.okxkelly.domain.MarketSignals
+import com.example.okxkelly.domain.SignalReading
+import com.example.okxkelly.domain.SignalState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+
+/** Order book and funding are null when OKX did not provide them; they are never replaced by a guess. */
+data class MarketSnapshot(
+    val reading: SignalReading,
+    val asks: List<BookLevel>?,
+    val bids: List<BookLevel>?,
+    val fundingRate: Double?
+)
+
+data class ScanRow(
+    val instId: String,
+    val price: Double,
+    val change24h: Double?,
+    val quoteVolume24h: Double,
+    val reading: SignalReading
+)
+
+/** [failedPairs] had no usable candles, so their signals are unknown rather than absent. */
+data class ScanResult(val bar: String, val rows: List<ScanRow>, val failedPairs: List<String>)
+
+private const val SCAN_PAUSE_MS = 100L
+private val STABLE_BASES = setOf("USDC", "DAI", "TUSD", "FDUSD", "USDE", "PYUSD", "USDG", "USD1", "RLUSD", "EURT")
+
+/** Most traded USDT spot pairs, without stablecoin pairs whose RSI carries no trading information. */
+fun topPairs(tickers: List<OkxTicker>, count: Int): List<OkxTicker> = tickers
+    .filter { it.instId.endsWith("-USDT") && it.instId.substringBefore('-') !in STABLE_BASES }
+    .filter { (it.last.toDoubleOrNull() ?: 0.0) > 0.0 }
+    .sortedByDescending { it.volCcy24h.toDoubleOrNull() ?: 0.0 }
+    .take(count)
+
+fun parseBookLevels(rows: List<List<String>>): List<BookLevel> = rows.mapNotNull { row ->
+    val price = row.getOrNull(0)?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: return@mapNotNull null
+    val quantity = row.getOrNull(1)?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: return@mapNotNull null
+    BookLevel(price, quantity)
+}
+
+class MarketRepository(private val api: OkxApiService) {
+    suspend fun recentCandles(instId: String, bar: String): List<Candle> {
+        val response = api.getCandles(instId, bar, KellyStrategy.LIVE_CANDLE_LIMIT)
+        if (response.code != "0") error(response.msg?.takeIf { it.isNotBlank() } ?: "OKX API error (${response.code})")
+        return KellyStrategy.normalizeCandles(response.data.mapNotNull(::parseOkxCandle).filter { it.confirm })
+    }
+
+    suspend fun snapshot(instId: String, bar: String, regimeFilter: Boolean): MarketSnapshot {
+        val reading = MarketSignals.read(recentCandles(instId, bar), regimeFilter)
+            ?: error("$instId chưa đủ ${KellyStrategy.MIN_LIVE_CANDLES} nến $bar")
+        val book = orNull { api.getBook(instId).takeIf { it.code == "0" }?.data?.firstOrNull() }
+        val funding = orNull { api.getFundingRate("$instId-SWAP").takeIf { it.code == "0" }?.data?.firstOrNull() }
+        return MarketSnapshot(
+            reading = reading,
+            asks = book?.let { parseBookLevels(it.asks) },
+            bids = book?.let { parseBookLevels(it.bids) },
+            fundingRate = funding?.fundingRate?.toDoubleOrNull()
+        )
+    }
+
+    suspend fun scan(
+        bar: String,
+        regimeFilter: Boolean,
+        pairCount: Int = 15,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
+    ): ScanResult {
+        val response = api.getTickers()
+        if (response.code != "0") error(response.msg?.takeIf { it.isNotBlank() } ?: "OKX API error (${response.code})")
+        val pairs = topPairs(response.data, pairCount)
+        val failed = mutableListOf<String>()
+        val rows = pairs.mapIndexedNotNull { index, ticker ->
+            if (index > 0) delay(SCAN_PAUSE_MS)
+            val reading = orNull { MarketSignals.read(recentCandles(ticker.instId, bar), regimeFilter) }
+            onProgress(index + 1, pairs.size)
+            if (reading == null) {
+                failed += ticker.instId
+                return@mapIndexedNotNull null
+            }
+            val last = ticker.last.toDouble()
+            val open = ticker.open24h.toDoubleOrNull()?.takeIf { it > 0.0 }
+            ScanRow(ticker.instId, last, open?.let { last / it - 1.0 }, ticker.volCcy24h.toDoubleOrNull() ?: 0.0, reading)
+        }
+        return ScanResult(bar, rows.sortedWith(compareBy({ it.reading.state.order }, { it.reading.rsi })), failed)
+    }
+
+    private suspend fun <T> orNull(block: suspend () -> T?): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private val SignalState.order: Int
+    get() = when (this) {
+        SignalState.BUY -> 0
+        SignalState.OVERSOLD -> 1
+        SignalState.FILTERED -> 2
+        SignalState.NONE -> 3
+    }

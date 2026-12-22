@@ -3,10 +3,10 @@ package com.example.okxkelly.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import com.example.okxkelly.alerts.SignalAlerts
 import com.example.okxkelly.data.api.OkxIntervals
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,12 +54,14 @@ import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,8 +82,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.okxkelly.ui.components.EquityChart
 import com.example.okxkelly.ui.components.EvaluationCard
+import com.example.okxkelly.ui.components.ScannerPanel
 import com.example.okxkelly.ui.components.SettingsDialog
 import com.example.okxkelly.ui.components.TradeLogItem
+import com.example.okxkelly.ui.components.TradePlanCard
 import com.example.okxkelly.ui.theme.BgDark
 import com.example.okxkelly.ui.theme.BorderDark
 import com.example.okxkelly.ui.theme.LimeAccent
@@ -99,6 +103,10 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
+private const val TAB_ANALYSIS = 0
+private const val TAB_SCAN = 1
+private const val TAB_SIMULATION = 2
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SimulatorScreen(
@@ -107,6 +115,7 @@ fun SimulatorScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var selectedBottomTab by remember { mutableIntStateOf(0) }
+    var mainTab by rememberSaveable { mutableIntStateOf(TAB_ANALYSIS) }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -178,146 +187,200 @@ fun SimulatorScreen(
                 }
             }
 
-            // Parameters Card
             item {
-                ParametersCard(
-                    state = state,
-                    onInstIdChange = { viewModel.updateInstId(it) },
-                    onBarChange = { viewModel.updateBar(it) },
-                    onHistoryLimitChange = { viewModel.updateHistoryLimit(it) },
-                    onCapitalChange = { viewModel.updateStartCapital(it) },
-                    onTpChange = { viewModel.updateTpPercent(it) },
-                    onSlChange = { viewModel.updateSlPercent(it) },
-                    onFeeChange = { viewModel.updateFeePercent(it) },
-                    onSlippageChange = { viewModel.updateSlippagePercent(it) },
-                    onRegimeFilterChange = { viewModel.updateRegimeFilter(it) },
-                    onKellyMultiplierChange = { viewModel.updateKellyMultiplier(it) },
-                    onSimModeChange = { viewModel.updateSimMode(it) },
-                    onMaxTradesChange = { viewModel.updateMaxTrades(it) }
-                )
+                TabRow(selectedTabIndex = mainTab, containerColor = SurfaceDark, contentColor = LimeAccent) {
+                    listOf("Phân tích", "Quét", "Mô phỏng").forEachIndexed { index, title ->
+                        Tab(
+                            selected = mainTab == index,
+                            onClick = { mainTab = index },
+                            modifier = Modifier.testTag("main_tab_$index"),
+                            text = { Text(title, fontWeight = FontWeight.Bold, color = if (mainTab == index) LimeAccent else TextSecondary) }
+                        )
+                    }
+                }
                 Spacer(modifier = Modifier.height(16.dp))
             }
 
-            item {
-                MarketCandlesCard(
-                    candles = state.liveCandles,
-                    instId = state.instId,
-                    bar = state.bar,
-                    isLoading = state.isCalibrating
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-            }
-
-            // Kelly Metrics Stats Row
-            item {
-                KellyMetricsRow(
-                    metrics = state.metrics,
-                    startCapital = state.startCapital,
-                    currentCapital = state.currentCapital
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-            }
-
-            state.evaluation?.let { evaluation ->
+            if (mainTab == TAB_SCAN) {
                 item {
-                    EvaluationCard(
-                        evaluation = evaluation,
-                        monteCarlo = state.monteCarlo,
-                        impliedLeverage = state.impliedLeverage
+                    ScannerPanel(
+                        bar = state.bar,
+                        regimeFilter = state.regimeFilter,
+                        scan = state.scan,
+                        isScanning = state.isScanning,
+                        progress = state.scanProgress,
+                        alertsEnabled = state.alertsEnabled,
+                        alertsSupported = SignalAlerts.supports(state.bar),
+                        onScan = { viewModel.scanMarket() },
+                        onSelect = { instId, bar ->
+                            viewModel.analyzePair(instId, bar)
+                            mainTab = TAB_ANALYSIS
+                        },
+                        onAlertsChange = { viewModel.setAlertsEnabled(it) }
+                    )
+                }
+            }
+
+            if (mainTab == TAB_ANALYSIS) {
+                // Parameters Card
+                item {
+                    ParametersCard(
+                        state = state,
+                        onInstIdChange = { viewModel.updateInstId(it) },
+                        onBarChange = { viewModel.updateBar(it) },
+                        onHistoryLimitChange = { viewModel.updateHistoryLimit(it) },
+                        onCapitalChange = { viewModel.updateStartCapital(it) },
+                        onTpChange = { viewModel.updateTpPercent(it) },
+                        onSlChange = { viewModel.updateSlPercent(it) },
+                        onFeeChange = { viewModel.updateFeePercent(it) },
+                        onSlippageChange = { viewModel.updateSlippagePercent(it) },
+                        onRegimeFilterChange = { viewModel.updateRegimeFilter(it) },
+                        onKellyMultiplierChange = { viewModel.updateKellyMultiplier(it) },
+                        onSimModeChange = { viewModel.updateSimMode(it) },
+                        onMaxTradesChange = { viewModel.updateMaxTrades(it) }
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+
+                item {
+                    TradePlanCard(
+                        instId = state.instId,
+                        market = state.market,
+                        plan = state.tradePlan,
+                        hasBacktest = state.metrics != null,
+                        validationExpectancy = state.evaluation?.validation?.takeIf { it.totalTrades > 0 }?.expectancy,
+                        assumedSlippage = state.slippagePercentStr.toDoubleOrNull()?.div(100.0),
+                        isLoading = state.isLoadingMarket,
+                        onRefresh = { viewModel.refreshMarket() }
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+
+                // Kelly Metrics Stats Row
+                item {
+                    KellyMetricsRow(
+                        metrics = state.metrics,
+                        startCapital = state.startCapital,
+                        currentCapital = state.currentCapital
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+
+                state.evaluation?.let { evaluation ->
+                    item {
+                        EvaluationCard(
+                            evaluation = evaluation,
+                            monteCarlo = state.monteCarlo,
+                            report = state.report,
+                            impliedLeverage = state.impliedLeverage
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
+                }
+
+                item {
+                    MarketCandlesCard(
+                        candles = state.liveCandles,
+                        instId = state.instId,
+                        bar = state.bar,
+                        isLoading = state.isCalibrating
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                 }
             }
 
-            // Interactive Equity Chart
-            item {
-                EquityChart(
-                    history = state.capitalHistory,
-                    currentCapital = state.currentCapital,
-                    startCapital = state.startCapital,
-                    modifier = Modifier.height(300.dp)
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-            }
+            if (mainTab == TAB_SIMULATION) {
+                // Interactive Equity Chart
+                item {
+                    EquityChart(
+                        history = state.capitalHistory,
+                        currentCapital = state.currentCapital,
+                        startCapital = state.startCapital,
+                        modifier = Modifier.height(300.dp)
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
 
-            // Bottom Section Tabs: Trade Log vs Gemini AI Evaluation
-            item {
-                ScrollableTabRow(
-                    selectedTabIndex = selectedBottomTab,
-                    containerColor = SurfaceDark,
-                    contentColor = LimeAccent,
-                    edgePadding = 0.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-                        .border(1.dp, BorderDark, RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-                ) {
-                    Tab(
-                        selected = selectedBottomTab == 0,
-                        onClick = { selectedBottomTab = 0 },
-                        text = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = "NHẬT KÝ LỆNH",
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 1.sp,
-                                    fontSize = 12.sp,
-                                    color = if (selectedBottomTab == 0) LimeAccent else TextSecondary
-                                )
-                                if (state.openTrade != null) {
+                // Bottom Section Tabs: Trade Log vs Gemini AI Evaluation
+                item {
+                    ScrollableTabRow(
+                        selectedTabIndex = selectedBottomTab,
+                        containerColor = SurfaceDark,
+                        contentColor = LimeAccent,
+                        edgePadding = 0.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                            .border(1.dp, BorderDark, RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                    ) {
+                        Tab(
+                            selected = selectedBottomTab == 0,
+                            onClick = { selectedBottomTab = 0 },
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = "NHẬT KÝ LỆNH",
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 1.sp,
+                                        fontSize = 12.sp,
+                                        color = if (selectedBottomTab == 0) LimeAccent else TextSecondary
+                                    )
+                                    if (state.openTrade != null) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .background(LimeAccent, CircleShape)
+                                        )
+                                    }
+                                }
+                            }
+                        )
+                        Tab(
+                            selected = selectedBottomTab == 1,
+                            onClick = { selectedBottomTab = 1 },
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = if (selectedBottomTab == 1) LimeAccent else TextSecondary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .background(LimeAccent, CircleShape)
+                                    Text(
+                                        text = "GEMINI AI EVALUATION",
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 1.sp,
+                                        fontSize = 12.sp,
+                                        color = if (selectedBottomTab == 1) LimeAccent else TextSecondary
                                     )
                                 }
                             }
-                        }
-                    )
-                    Tab(
-                        selected = selectedBottomTab == 1,
-                        onClick = { selectedBottomTab = 1 },
-                        text = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Default.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = if (selectedBottomTab == 1) LimeAccent else TextSecondary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "GEMINI AI EVALUATION",
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 1.sp,
-                                    fontSize = 12.sp,
-                                    color = if (selectedBottomTab == 1) LimeAccent else TextSecondary
-                                )
-                            }
-                        }
-                    )
+                        )
+                    }
                 }
-            }
 
-            if (selectedBottomTab == 0) {
-                // Trade Log Tab
-                item {
-                    TradeLogTabContent(
-                        openTrade = state.openTrade,
-                        liveTrades = state.liveTrades
-                    )
+                if (selectedBottomTab == 0) {
+                    // Trade Log Tab
+                    item {
+                        TradeLogTabContent(
+                            openTrade = state.openTrade,
+                            liveTrades = state.liveTrades
+                        )
+                    }
+                } else {
+                    // Gemini AI Evaluation Tab
+                    item {
+                        AiEvaluationTabContent(
+                            isAnalyzing = state.isAnalyzing,
+                            analysisText = state.aiAnalysis,
+                            hasTrades = state.liveTrades.isNotEmpty(),
+                            onRunAnalysis = { viewModel.runAIAnalysis() }
+                        )
+                    }
                 }
-            } else {
-                // Gemini AI Evaluation Tab
-                item {
-                    AiEvaluationTabContent(
-                        isAnalyzing = state.isAnalyzing,
-                        analysisText = state.aiAnalysis,
-                        hasTrades = state.liveTrades.isNotEmpty(),
-                        onRunAnalysis = { viewModel.runAIAnalysis() }
-                    )
-                }
+
             }
 
             item {
@@ -359,7 +422,7 @@ private fun HeaderSection(
         ) {
             Column {
                 Text(
-                    text = "QUANTITATIVE SIMULATOR v2.4",
+                    text = "CÔNG CỤ RỦI RO SPOT OKX",
                     color = TextMuted,
                     fontSize = 10.sp,
                     letterSpacing = 2.sp,
@@ -490,8 +553,6 @@ private fun ParametersCard(
 ) {
     var expandedBar by remember { mutableStateOf(false) }
     var expandedHistoryLimit by remember { mutableStateOf(false) }
-    var expandedMode by remember { mutableStateOf(false) }
-    var expandedKelly by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -727,44 +788,14 @@ private fun ParametersCard(
 
         // Chế độ chạy & N lệnh
         Row(modifier = Modifier.fillMaxWidth()) {
-            Box(modifier = Modifier.weight(1.2f)) {
-                val modeLabel = when (state.simMode) {
-                    "single" -> "1 Lệnh"
-                    "limited" -> "N Lệnh"
-                    else -> "Liên Tục"
-                }
-                OutlinedTextField(
-                    value = modeLabel,
-                    onValueChange = {},
-                    readOnly = true,
-                    label = { Text("Chế Độ Chạy", fontSize = 11.sp) },
-                    enabled = !state.isRunning,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(enabled = !state.isRunning) { expandedMode = true },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LimeAccent,
-                        unfocusedBorderColor = BorderDark,
-                        focusedTextColor = TextPrimary,
-                        unfocusedTextColor = TextPrimary
-                    )
-                )
-                DropdownMenu(
-                    expanded = expandedMode,
-                    onDismissRequest = { expandedMode = false },
-                    modifier = Modifier.background(SurfaceDark)
-                ) {
-                    listOf("continuous" to "Liên Tục", "single" to "1 Lệnh", "limited" to "N Lệnh").forEach { (m, label) ->
-                        DropdownMenuItem(
-                            text = { Text(label, color = TextPrimary) },
-                            onClick = {
-                                onSimModeChange(m)
-                                expandedMode = false
-                            }
-                        )
-                    }
-                }
-            }
+            DropdownField(
+                label = "CHẾ ĐỘ CHẠY",
+                selected = state.simMode,
+                options = listOf("continuous" to "Liên tục", "single" to "1 lệnh", "limited" to "N lệnh"),
+                enabled = !state.isRunning,
+                onSelect = onSimModeChange,
+                modifier = Modifier.weight(1.2f).testTag("sim_mode_dropdown")
+            )
 
             Spacer(modifier = Modifier.width(10.dp))
 
@@ -790,46 +821,56 @@ private fun ParametersCard(
         Spacer(modifier = Modifier.height(10.dp))
 
         // Mức độ Kelly Multiplier
-        Box(modifier = Modifier.fillMaxWidth()) {
-            val multLabel = when (state.kellyMultiplier) {
-                0.25 -> "0.25x (Rất An Toàn)"
-                1.0 -> "1.0x (Full Kelly - Rủi Ro)"
-                else -> "0.5x (Half Kelly - Tốt Nhất)"
-            }
-            OutlinedTextField(
-                value = multLabel,
-                onValueChange = {},
-                readOnly = true,
-                label = { Text("Mức Độ Kelly (Multiplier)", fontSize = 11.sp) },
-                enabled = !state.isRunning,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(enabled = !state.isRunning) { expandedKelly = true },
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = LimeAccent,
-                    unfocusedBorderColor = BorderDark,
-                    focusedTextColor = TextPrimary,
-                    unfocusedTextColor = TextPrimary
+        DropdownField(
+            label = "MỨC KELLY",
+            selected = state.kellyMultiplier,
+            options = listOf(0.25 to "0.25x (thận trọng)", 0.5 to "0.5x (Half Kelly)", 1.0 to "1.0x (Full Kelly, rủi ro cao)"),
+            enabled = !state.isRunning,
+            onSelect = onKellyMultiplierChange,
+            modifier = Modifier.fillMaxWidth().testTag("kelly_multiplier_dropdown")
+        )
+    }
+}
+
+@Composable
+private fun <T> DropdownField(
+    label: String,
+    selected: T,
+    options: List<Pair<T, String>>,
+    enabled: Boolean,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier = modifier) {
+        OutlinedButton(
+            onClick = { expanded = true },
+            enabled = enabled,
+            shape = RoundedCornerShape(8.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, BorderDark),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+            modifier = Modifier.fillMaxWidth().height(56.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
+                Text(label, color = TextSecondary, fontSize = 9.sp)
+                Text(
+                    options.firstOrNull { it.first == selected }?.second ?: selected.toString(),
+                    color = TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
                 )
-            )
-            DropdownMenu(
-                expanded = expandedKelly,
-                onDismissRequest = { expandedKelly = false },
-                modifier = Modifier.background(SurfaceDark)
-            ) {
-                listOf(
-                    0.25 to "0.25x (Rất An Toàn)",
-                    0.5 to "0.5x (Half Kelly - Tốt Nhất)",
-                    1.0 to "1.0x (Full Kelly - Rủi Ro)"
-                ).forEach { (v, label) ->
-                    DropdownMenuItem(
-                        text = { Text(label, color = TextPrimary) },
-                        onClick = {
-                            onKellyMultiplierChange(v)
-                            expandedKelly = false
-                        }
-                    )
-                }
+            }
+            Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = LimeAccent)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, modifier = Modifier.background(SurfaceDark)) {
+            options.forEach { (value, text) ->
+                DropdownMenuItem(
+                    text = { Text(text, color = TextPrimary) },
+                    onClick = {
+                        onSelect(value)
+                        expanded = false
+                    }
+                )
             }
         }
     }

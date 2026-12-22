@@ -5,11 +5,16 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.okxkelly.alerts.SignalAlerts
+import com.example.okxkelly.data.MarketRepository
+import com.example.okxkelly.data.MarketSnapshot
+import com.example.okxkelly.data.ScanResult
+import com.example.okxkelly.data.StrategyConfig
+import com.example.okxkelly.data.StrategyConfigStore
 import com.example.okxkelly.data.api.NetworkClients
 import com.example.okxkelly.data.api.OkxIntervals
 import com.example.okxkelly.data.api.OkxHistoryStopReason
 import com.example.okxkelly.data.api.loadOkxCandleHistory
-import com.example.okxkelly.data.api.parseOkxCandle
 import com.example.okxkelly.data.model.Candle
 import com.example.okxkelly.data.model.CapitalPoint
 import com.example.okxkelly.data.model.GeminiContent
@@ -20,8 +25,11 @@ import com.example.okxkelly.data.model.Trade
 import com.example.okxkelly.domain.KellyStrategy
 import com.example.okxkelly.domain.MonteCarlo
 import com.example.okxkelly.domain.MonteCarloResult
+import com.example.okxkelly.domain.PerformanceReport
+import com.example.okxkelly.domain.PositionSizer
 import com.example.okxkelly.domain.StrategyEvaluation
 import com.example.okxkelly.domain.StrategyEvaluator
+import com.example.okxkelly.domain.TradePlan
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,6 +37,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -43,7 +53,7 @@ internal val HISTORY_LIMIT_OPTIONS = listOf(100, 300, 1_000, 5_000, 10_000)
 
 data class SimulatorUiState(
     val instId: String = "BTC-USDT",
-    val bar: String = "1m",
+    val bar: String = "1H",
     val historyLimit: Int = 1_000,
     val startCapital: Double = 1000.0,
     val tpPercentStr: String = "2.0",
@@ -57,6 +67,13 @@ data class SimulatorUiState(
     val metrics: SimMetrics? = null,
     val evaluation: StrategyEvaluation? = null,
     val monteCarlo: MonteCarloResult? = null,
+    val report: PerformanceReport? = null,
+    val market: MarketSnapshot? = null,
+    val isLoadingMarket: Boolean = false,
+    val scan: ScanResult? = null,
+    val isScanning: Boolean = false,
+    val scanProgress: String? = null,
+    val alertsEnabled: Boolean = false,
     val isRunning: Boolean = false,
     val currentCapital: Double = 1000.0,
     val capitalHistory: List<CapitalPoint> = emptyList(),
@@ -85,6 +102,23 @@ data class SimulatorUiState(
     val impliedLeverage: Double?
         get() = metrics?.takeIf { it.averageLossRatio > 0.0 }?.let { it.kellyFraction * kellyMultiplier / it.averageLossRatio }
 
+    /** What to buy at the latest price. Null without market data, valid inputs or a positive Kelly fraction. */
+    val tradePlan: TradePlan?
+        get() {
+            val price = market?.let { it.asks?.firstOrNull()?.price ?: it.reading.close } ?: return null
+            val tp = tpPercentStr.toDoubleOrNull()?.takeIf { it in 0.01..50.0 } ?: return null
+            val sl = slPercentStr.toDoubleOrNull()?.takeIf { it in 0.01..50.0 } ?: return null
+            val kelly = metrics?.kellyFraction ?: return null
+            return PositionSizer.plan(startCapital, price, tp / 100.0, sl / 100.0, costPerSide ?: return null, kelly * kellyMultiplier)
+        }
+
+    fun toConfig() = StrategyConfig(
+        instId = instId, bar = bar, historyLimit = historyLimit, startCapital = startCapital,
+        tpPercent = tpPercentStr, slPercent = slPercentStr, feePercent = feePercentStr, slippagePercent = slippagePercentStr,
+        regimeFilter = regimeFilter, kellyMultiplier = kellyMultiplier, simMode = simMode, maxTrades = maxTrades,
+        alertsEnabled = alertsEnabled
+    )
+
     fun hasSameBacktestConfig(other: SimulatorUiState): Boolean =
         instId == other.instId && bar == other.bar && historyLimit == other.historyLimit &&
             tpPercentStr == other.tpPercentStr && slPercentStr == other.slPercentStr &&
@@ -101,6 +135,8 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
         EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
         EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
     )
+    private val configStore = StrategyConfigStore(application)
+    private val repository = MarketRepository(NetworkClients.okxService)
     private var lastProcessedCandleTimestamp = Long.MIN_VALUE
     init {
         val legacyPrefs = application.getSharedPreferences("okx_kelly_prefs", android.content.Context.MODE_PRIVATE)
@@ -119,14 +155,41 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
         if (migrationSucceeded) legacyPrefs.edit().clear().commit()
     }
     private val _uiState = MutableStateFlow(
-        SimulatorUiState(geminiApiKey = prefs.getString("gemini_api_key", "") ?: "")
+        configStore.load().let { saved ->
+            SimulatorUiState(
+                instId = saved.instId,
+                bar = saved.bar.takeIf { it in OkxIntervals.supportedBars } ?: "1H",
+                historyLimit = saved.historyLimit.takeIf { it in HISTORY_LIMIT_OPTIONS } ?: 1_000,
+                startCapital = saved.startCapital,
+                currentCapital = saved.startCapital,
+                tpPercentStr = saved.tpPercent,
+                slPercentStr = saved.slPercent,
+                feePercentStr = saved.feePercent,
+                slippagePercentStr = saved.slippagePercent,
+                regimeFilter = saved.regimeFilter,
+                kellyMultiplier = saved.kellyMultiplier,
+                simMode = saved.simMode,
+                maxTrades = saved.maxTrades,
+                alertsEnabled = saved.alertsEnabled && SignalAlerts.canNotify(application),
+                geminiApiKey = prefs.getString("gemini_api_key", "") ?: ""
+            )
+        }
     )
     val uiState: StateFlow<SimulatorUiState> = _uiState.asStateFlow()
 
     private var simulationJob: Job? = null
     private var calibrationJob: Job? = null
     private var analysisJob: Job? = null
-    private var monteCarloJob: Job? = null
+    private var riskJob: Job? = null
+    private var marketJob: Job? = null
+    private var scanJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            _uiState.map { it.toConfig() }.distinctUntilChanged().collect(configStore::save)
+        }
+    }
+
     private var tradeCount = 0
     private var consecutiveApiFailures = 0
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
@@ -135,9 +198,13 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
         if (_uiState.value.isRunning) return
         val wasCalibrating = _uiState.value.isCalibrating
         if (wasCalibrating) calibrationJob?.cancel()
-        monteCarloJob?.cancel()
+        riskJob?.cancel()
+        marketJob?.cancel()
         _uiState.update { current ->
             transform(current).copy(
+                report = null,
+                market = null,
+                isLoadingMarket = false,
                 metrics = null,
                 evaluation = null,
                 monteCarlo = null,
@@ -178,25 +245,90 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateKellyMultiplier(value: Double) {
         if (value.isFinite() && value in 0.0..1.0 && !_uiState.value.isRunning) {
             _uiState.update { it.copy(kellyMultiplier = value) }
-            refreshMonteCarlo()
+            refreshRisk()
         }
     }
 
-    private fun refreshMonteCarlo() {
-        monteCarloJob?.cancel()
+    private fun refreshRisk() {
+        riskJob?.cancel()
         val state = _uiState.value
         val evaluation = state.evaluation
-        _uiState.update { it.copy(monteCarlo = null) }
+        _uiState.update { it.copy(monteCarlo = null, report = null) }
         if (evaluation == null) return
-        monteCarloJob = viewModelScope.launch {
-            val result = withContext(Dispatchers.Default) {
-                MonteCarlo.simulate(
-                    trades = evaluation.closedTrades,
-                    riskFraction = evaluation.training.kellyFraction * state.kellyMultiplier,
-                    lossRatio = evaluation.training.averageLossRatio
-                )
+        riskJob = viewModelScope.launch {
+            val lossRatio = evaluation.training.averageLossRatio
+            val risk = PositionSizer.affordableRisk(evaluation.training.kellyFraction * state.kellyMultiplier, lossRatio)
+            if (risk <= 0.0) return@launch
+            val (simulation, report) = withContext(Dispatchers.Default) {
+                MonteCarlo.simulate(evaluation.closedTrades, risk, lossRatio) to
+                    PerformanceReport.of(evaluation.validationTrades, risk, lossRatio)
             }
-            _uiState.update { if (it.evaluation === evaluation) it.copy(monteCarlo = result) else it }
+            _uiState.update { if (it.evaluation === evaluation) it.copy(monteCarlo = simulation, report = report) else it }
+        }
+    }
+
+    fun refreshMarket() {
+        marketJob?.cancel()
+        val state = _uiState.value
+        _uiState.update { it.copy(isLoadingMarket = true) }
+        marketJob = viewModelScope.launch {
+            try {
+                val snapshot = repository.snapshot(state.instId, state.bar, state.regimeFilter)
+                _uiState.update { if (it.hasSameBacktestConfig(state)) it.copy(market = snapshot, isLoadingMarket = false) else it }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(market = null, isLoadingMarket = false, userNotice = "Không tải được thị trường: ${e.localizedMessage ?: "hãy kiểm tra kết nối"}")
+                }
+            }
+        }
+    }
+
+    fun scanMarket() {
+        if (_uiState.value.isScanning) return
+        val state = _uiState.value
+        _uiState.update { it.copy(isScanning = true, scan = null, scanProgress = null) }
+        scanJob = viewModelScope.launch {
+            try {
+                val result = repository.scan(state.bar, state.regimeFilter) { done, total ->
+                    _uiState.update { it.copy(scanProgress = "$done/$total") }
+                }
+                _uiState.update { it.copy(scan = result) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(userNotice = "Quét thất bại: ${e.localizedMessage ?: "hãy kiểm tra kết nối"}") }
+            } finally {
+                _uiState.update { it.copy(isScanning = false, scanProgress = null) }
+            }
+        }
+    }
+
+    /** Opens a scanned pair for analysis with the timeframe it was scanned on. */
+    fun analyzePair(instId: String, bar: String) {
+        if (_uiState.value.isRunning) {
+            _uiState.update { it.copy(userNotice = "Hãy dừng mô phỏng trước khi đổi cặp.") }
+            return
+        }
+        invalidateCalibration { it.copy(instId = instId, bar = bar) }
+        autoCalibrate()
+    }
+
+    /** Call with true only after the notification permission has been requested. */
+    fun setAlertsEnabled(enabled: Boolean) {
+        val context = getApplication<Application>()
+        val allowed = !enabled || SignalAlerts.canNotify(context)
+        SignalAlerts.setEnabled(context, enabled && allowed)
+        _uiState.update {
+            it.copy(
+                alertsEnabled = enabled && allowed,
+                userNotice = when {
+                    !allowed -> "Android đang chặn thông báo của ứng dụng. Hãy bật trong Cài đặt hệ thống."
+                    enabled -> "Đã bật cảnh báo. Android có thể gửi trễ khi máy tiết kiệm pin."
+                    else -> "Đã tắt cảnh báo."
+                }
+            )
         }
     }
 
@@ -321,7 +453,8 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                     )
                 }
-                refreshMonteCarlo()
+                refreshRisk()
+                refreshMarket()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -404,11 +537,7 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
         val state = _uiState.value
         try {
             val interval = OkxIntervals.intervalMillis(state.bar) ?: error("Unsupported candle interval")
-            val response = NetworkClients.okxService.getCandles(state.instId, state.bar, limit = KellyStrategy.LIVE_CANDLE_LIMIT)
-            if (response.code != "0") error(response.msg ?: "OKX API error (${response.code})")
-            val candles = KellyStrategy.normalizeCandles(
-                response.data.mapNotNull { parseOkxCandle(it) }.filter { it.confirm }
-            )
+            val candles = repository.recentCandles(state.instId, state.bar)
             if (candles.size < KellyStrategy.MIN_LIVE_CANDLES) error("Cần ít nhất ${KellyStrategy.MIN_LIVE_CANDLES} nến đã xác nhận để RSI khớp với backtest (nhận ${candles.size})")
             consecutiveApiFailures = 0
 
@@ -463,7 +592,7 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
                         val closed = KellyStrategy.closeTrade(activeTrade, grossRatio, costPerSide, candle.timestamp)
                         val netRatio = closed.profitRatio ?: error("Closed trade has no result")
                         val won = closed.won == true
-                        val riskBudget = capital * metrics.kellyFraction * state.kellyMultiplier
+                        val riskBudget = capital * PositionSizer.affordableRisk(metrics.kellyFraction * state.kellyMultiplier, metrics.averageLossRatio)
                         val pnl = riskBudget * netRatio / metrics.averageLossRatio
                         val nextCapital = capital + pnl
                         if (!riskBudget.isFinite() || riskBudget <= 0.0 || !pnl.isFinite() || !nextCapital.isFinite()) {
@@ -615,6 +744,8 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
         simulationJob?.cancel()
         calibrationJob?.cancel()
         analysisJob?.cancel()
-        monteCarloJob?.cancel()
+        riskJob?.cancel()
+        marketJob?.cancel()
+        scanJob?.cancel()
     }
 }
