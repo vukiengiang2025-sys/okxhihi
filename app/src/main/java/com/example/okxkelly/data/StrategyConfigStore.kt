@@ -2,10 +2,12 @@ package com.example.okxkelly.data
 
 import android.content.Context
 import androidx.core.content.edit
+import com.example.okxkelly.domain.EntryStrategy
 
 /** Strategy settings that survive a restart. Numeric inputs stay as typed; they are validated when used. */
 data class StrategyConfig(
     val instId: String = "BTC-USDT",
+    val strategy: EntryStrategy = EntryStrategy.RSI_REVERSAL,
     val bar: String = "1H",
     val historyLimit: Int = 1_000,
     val startCapital: Double = 1000.0,
@@ -27,6 +29,7 @@ class StrategyConfigStore(context: Context) {
         val default = StrategyConfig()
         return StrategyConfig(
             instId = prefs.getString("instId", null) ?: default.instId,
+            strategy = EntryStrategy.entries.firstOrNull { it.name == prefs.getString("strategy", null) } ?: default.strategy,
             bar = prefs.getString("bar", null) ?: default.bar,
             historyLimit = prefs.getInt("historyLimit", default.historyLimit),
             startCapital = prefs.getString("startCapital", null)?.toDoubleOrNull() ?: default.startCapital,
@@ -44,6 +47,7 @@ class StrategyConfigStore(context: Context) {
 
     fun save(config: StrategyConfig) = prefs.edit {
         putString("instId", config.instId)
+        putString("strategy", config.strategy.name)
         putString("bar", config.bar)
         putInt("historyLimit", config.historyLimit)
         putString("startCapital", config.startCapital.toString())
@@ -59,8 +63,8 @@ class StrategyConfigStore(context: Context) {
     }
 
     /** True the first time a pair signals on a given candle, so one signal produces one notification. */
-    fun markNotified(instId: String, bar: String, candleTime: Long): Boolean {
-        val key = "notified_${instId}_$bar"
+    fun markNotified(instId: String, bar: String, strategy: EntryStrategy, candleTime: Long): Boolean {
+        val key = "notified_${instId}_${bar}_${strategy.name}"
         if (prefs.getLong(key, 0L) >= candleTime) return false
         prefs.edit { putLong(key, candleTime) }
         return true

@@ -8,6 +8,7 @@ import com.example.okxkelly.data.api.parseOkxCandle
 import com.example.okxkelly.data.model.Candle
 import com.example.okxkelly.data.model.OkxTicker
 import com.example.okxkelly.domain.BookLevel
+import com.example.okxkelly.domain.EntryStrategy
 import com.example.okxkelly.domain.KellyStrategy
 import com.example.okxkelly.domain.MarketSignals
 import com.example.okxkelly.domain.SignalReading
@@ -72,8 +73,8 @@ class MarketRepository(private val api: OkxApiService) {
         return loadOkxCandleHistory(count, { limit, after -> api.getHistoryCandles(instId, bar, limit, after) }).candles
     }
 
-    suspend fun snapshot(instId: String, bar: String, regimeFilter: Boolean): MarketSnapshot {
-        val reading = MarketSignals.read(recentCandles(instId, bar), regimeFilter)
+    suspend fun snapshot(instId: String, bar: String, regimeFilter: Boolean, strategy: EntryStrategy = EntryStrategy.RSI_REVERSAL): MarketSnapshot {
+        val reading = MarketSignals.read(recentCandles(instId, bar), regimeFilter, strategy)
             ?: error("$instId chưa đủ ${KellyStrategy.MIN_LIVE_CANDLES} nến $bar")
         val book = orNull { api.getBook(instId).takeIf { it.code == "0" }?.data?.firstOrNull() }
         val funding = orNull { api.getFundingRate("$instId-SWAP").takeIf { it.code == "0" }?.data?.firstOrNull() }
@@ -88,6 +89,7 @@ class MarketRepository(private val api: OkxApiService) {
     suspend fun scan(
         bar: String,
         regimeFilter: Boolean,
+        strategy: EntryStrategy = EntryStrategy.RSI_REVERSAL,
         pairCount: Int = 15,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
     ): ScanResult {
@@ -97,7 +99,7 @@ class MarketRepository(private val api: OkxApiService) {
         val failed = mutableListOf<String>()
         val rows = pairs.mapIndexedNotNull { index, ticker ->
             if (index > 0) delay(SCAN_PAUSE_MS)
-            val reading = orNull { MarketSignals.read(recentCandles(ticker.instId, bar), regimeFilter) }
+            val reading = orNull { MarketSignals.read(recentCandles(ticker.instId, bar), regimeFilter, strategy) }
             onProgress(index + 1, pairs.size)
             if (reading == null) {
                 failed += ticker.instId

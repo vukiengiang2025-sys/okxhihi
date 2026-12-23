@@ -49,6 +49,7 @@ fun PaperSessionCard(session: PaperSession?, modifier: Modifier = Modifier) {
         )
         StatRow("Bắt đầu", timeFormat.format(Date(session.id)))
         StatRow("Nến cuối đã xử lý", session.lastCandleTime?.let { timeFormat.format(Date(it)) } ?: "Đang chờ")
+        StatRow("Chiến lược", session.strategy.label)
         StatRow("TP / SL", "${percent(session.tpRatio, 2)} / ${percent(session.slRatio, 2)}")
         StatRow("Vốn dùng mỗi lệnh", percent(session.positionShare))
         StatRow("Lọc theo regime", if (session.regimeFilter) "Bật" else "Tắt")

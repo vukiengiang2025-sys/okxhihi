@@ -61,19 +61,20 @@ class StrategyEvaluationTest {
 
     @Test fun liveWindowReproducesBacktestSignals() {
         val candles = randomWalk(3_000)
-        val full = KellyStrategy.calculateRSI(candles)
-        var signals = 0
-        for (index in KellyStrategy.LIVE_CANDLE_LIMIT until candles.size) {
-            val window = candles.subList(index - KellyStrategy.LIVE_CANDLE_LIMIT + 1, index + 1)
-            val live = KellyStrategy.calculateRSI(window)
-            assertEquals(full[index], live.last(), 1e-6)
-            for (filter in listOf(false, true)) {
-                val expected = KellyStrategy.isEntrySignal(candles, full, index, filter)
-                assertEquals(expected, KellyStrategy.isEntrySignal(window, live, window.lastIndex, filter))
-                if (expected) signals++
+        for (strategy in EntryStrategy.entries) {
+            val full = strategy.triggers(candles)
+            var signals = 0
+            for (index in KellyStrategy.LIVE_CANDLE_LIMIT until candles.size) {
+                val window = candles.subList(index - KellyStrategy.LIVE_CANDLE_LIMIT + 1, index + 1)
+                val live = strategy.triggers(window)
+                for (filter in listOf(false, true)) {
+                    val expected = KellyStrategy.isEntrySignal(strategy, candles, full, index, filter)
+                    assertEquals(expected, KellyStrategy.isEntrySignal(strategy, window, live, window.lastIndex, filter))
+                    if (expected) signals++
+                }
             }
+            assertTrue("$strategy needs signals in the fixture", signals > 5)
         }
-        assertTrue("Fixture must contain signals", signals > 5)
     }
 
     @Test fun regimeSeparatesTrendFromChopAndNeedsBaseline() {

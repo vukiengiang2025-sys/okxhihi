@@ -115,9 +115,14 @@ object KellyStrategy {
     }
 
     /** Entry decision shared by backtest and live simulation. [signalIndex] is the bar that has just closed. */
-    fun isEntrySignal(candles: List<Candle>, rsi: DoubleArray, signalIndex: Int, regimeFilter: Boolean): Boolean =
-        crossedAboveOversold(rsi, signalIndex) &&
-            (!regimeFilter || RegimeDetector.detect(candles, signalIndex)?.isTrend == false)
+    fun isEntrySignal(
+        strategy: EntryStrategy,
+        candles: List<Candle>,
+        triggers: BooleanArray,
+        signalIndex: Int,
+        regimeFilter: Boolean
+    ): Boolean = signalIndex >= 0 && triggers[signalIndex] &&
+        (!regimeFilter || RegimeDetector.detect(candles, signalIndex)?.isTrend == strategy.followsTrend)
 
     fun backtestStrategy(
         candles: List<Candle>,
@@ -138,7 +143,8 @@ object KellyStrategy {
         slPercent: Double = 0.01,
         expectedIntervalMillis: Long? = null,
         costPerSide: Double = 0.0,
-        regimeFilter: Boolean = false
+        regimeFilter: Boolean = false,
+        strategy: EntryStrategy = EntryStrategy.RSI_REVERSAL
     ): BacktestResult {
         require(tpPercent.isFinite() && tpPercent in 0.0001..0.5) { "Take profit must be between 0.01% and 50%" }
         require(slPercent.isFinite() && slPercent in 0.0001..0.5) { "Stop loss must be between 0.01% and 50%" }
@@ -149,14 +155,14 @@ object KellyStrategy {
         if (expectedIntervalMillis != null && hasInternalCandleGap(bars, expectedIntervalMillis)) {
             error("Historical candles contain a gap; backtest stopped to avoid misleading results")
         }
-        val rsi = calculateRSI(bars, RSI_PERIODS)
+        val triggers = strategy.triggers(bars)
         val closedTrades = mutableListOf<Trade>()
         var openTrade: Trade? = null
 
         for (index in MIN_ENTRY_INDEX until bars.size) {
             val candle = bars[index]
             // The previous bar's close is the latest information available at this bar's open.
-            if (openTrade == null && isEntrySignal(bars, rsi, index - 1, regimeFilter)) {
+            if (openTrade == null && isEntrySignal(strategy, bars, triggers, index - 1, regimeFilter)) {
                 openTrade = Trade(type = "BUY", entryPrice = candle.open, entryTime = candle.timestamp)
             }
 

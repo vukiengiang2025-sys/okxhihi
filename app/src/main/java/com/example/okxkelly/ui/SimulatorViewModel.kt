@@ -22,6 +22,7 @@ import com.example.okxkelly.data.model.GeminiContent
 import com.example.okxkelly.data.model.GeminiPart
 import com.example.okxkelly.data.model.GeminiRequest
 import com.example.okxkelly.data.model.SimMetrics
+import com.example.okxkelly.domain.EntryStrategy
 import com.example.okxkelly.domain.KellyStrategy
 import com.example.okxkelly.domain.MonteCarlo
 import com.example.okxkelly.domain.MonteCarloResult
@@ -29,6 +30,7 @@ import com.example.okxkelly.domain.PaperEnd
 import com.example.okxkelly.domain.PaperSession
 import com.example.okxkelly.domain.PerformanceReport
 import com.example.okxkelly.domain.PositionSizer
+import com.example.okxkelly.domain.StrategyComparison
 import com.example.okxkelly.domain.StrategyEvaluation
 import com.example.okxkelly.domain.StrategyEvaluator
 import com.example.okxkelly.domain.TradePlan
@@ -52,6 +54,7 @@ internal val HISTORY_LIMIT_OPTIONS = listOf(100, 300, 1_000, 5_000, 10_000)
 
 data class SimulatorUiState(
     val instId: String = "BTC-USDT",
+    val strategy: EntryStrategy = EntryStrategy.RSI_REVERSAL,
     val bar: String = "1H",
     val historyLimit: Int = 1_000,
     val startCapital: Double = 1000.0,
@@ -65,6 +68,7 @@ data class SimulatorUiState(
     val maxTrades: Int = 5,
     val metrics: SimMetrics? = null,
     val evaluation: StrategyEvaluation? = null,
+    val comparison: List<StrategyComparison> = emptyList(),
     val monteCarlo: MonteCarloResult? = null,
     val report: PerformanceReport? = null,
     val market: MarketSnapshot? = null,
@@ -105,14 +109,14 @@ data class SimulatorUiState(
         }
 
     fun toConfig() = StrategyConfig(
-        instId = instId, bar = bar, historyLimit = historyLimit, startCapital = startCapital,
+        instId = instId, strategy = strategy, bar = bar, historyLimit = historyLimit, startCapital = startCapital,
         tpPercent = tpPercentStr, slPercent = slPercentStr, feePercent = feePercentStr, slippagePercent = slippagePercentStr,
         regimeFilter = regimeFilter, kellyMultiplier = kellyMultiplier, simMode = simMode, maxTrades = maxTrades,
         alertsEnabled = alertsEnabled
     )
 
     fun hasSameBacktestConfig(other: SimulatorUiState): Boolean =
-        instId == other.instId && bar == other.bar && historyLimit == other.historyLimit &&
+        instId == other.instId && strategy == other.strategy && bar == other.bar && historyLimit == other.historyLimit &&
             tpPercentStr == other.tpPercentStr && slPercentStr == other.slPercentStr &&
             feePercentStr == other.feePercentStr && slippagePercentStr == other.slippagePercentStr &&
             regimeFilter == other.regimeFilter
@@ -150,6 +154,7 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
         configStore.load().let { saved ->
             SimulatorUiState(
                 instId = saved.instId,
+                strategy = saved.strategy,
                 bar = saved.bar.takeIf { it in OkxIntervals.supportedBars } ?: "1H",
                 historyLimit = saved.historyLimit.takeIf { it in HISTORY_LIMIT_OPTIONS } ?: 1_000,
                 startCapital = saved.startCapital,
@@ -201,6 +206,7 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
                 isLoadingMarket = false,
                 metrics = null,
                 evaluation = null,
+                comparison = emptyList(),
                 monteCarlo = null,
                 liveCandles = emptyList(),
                 isCalibrating = false,
@@ -213,6 +219,14 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
     fun updateInstId(newInstId: String) = invalidateCalibration { it.copy(instId = newInstId.trim()) }
+
+    fun updateStrategy(strategy: EntryStrategy) = invalidateCalibration { it.copy(strategy = strategy) }
+
+    /** Switches from the comparison table, where the user expects the new strategy's result straight away. */
+    fun switchStrategy(strategy: EntryStrategy) {
+        updateStrategy(strategy)
+        autoCalibrate()
+    }
 
     fun updateBar(newBar: String) {
         if (newBar in OkxIntervals.supportedBars) invalidateCalibration { it.copy(bar = newBar) }
@@ -267,7 +281,7 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { it.copy(isLoadingMarket = true) }
         marketJob = viewModelScope.launch {
             try {
-                val snapshot = repository.snapshot(state.instId, state.bar, state.regimeFilter)
+                val snapshot = repository.snapshot(state.instId, state.bar, state.regimeFilter, state.strategy)
                 _uiState.update { if (it.hasSameBacktestConfig(state)) it.copy(market = snapshot, isLoadingMarket = false) else it }
             } catch (e: CancellationException) {
                 throw e
@@ -285,7 +299,7 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { it.copy(isScanning = true, scan = null, scanProgress = null) }
         scanJob = viewModelScope.launch {
             try {
-                val result = repository.scan(state.bar, state.regimeFilter) { done, total ->
+                val result = repository.scan(state.bar, state.regimeFilter, state.strategy) { done, total ->
                     _uiState.update { it.copy(scanProgress = "$done/$total") }
                 }
                 _uiState.update { it.copy(scan = result) }
@@ -359,6 +373,7 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
                     isCalibrating = true,
                     metrics = null,
                     evaluation = null,
+                    comparison = emptyList(),
                     monteCarlo = null,
                     liveCandles = emptyList(),
                     userNotice = "Đang tải ${state.historyLimit} nến lịch sử công khai từ OKX..."
@@ -411,8 +426,11 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
                     ?: error("Stop loss phải nằm trong khoảng 0,01%–50%")
                 val expectedInterval = OkxIntervals.intervalMillis(state.bar) ?: error("Khung nến không hợp lệ")
                 val costPerSide = state.costPerSide ?: error("Phí và trượt giá phải từ 0%, tổng tối đa 5% mỗi chiều")
-                val evaluation = withContext(Dispatchers.Default) {
-                    StrategyEvaluator.evaluate(candles, tpPct / 100.0, slPct / 100.0, expectedInterval, costPerSide, state.regimeFilter)
+                val (evaluation, comparison) = withContext(Dispatchers.Default) {
+                    val tp = tpPct / 100.0
+                    val sl = slPct / 100.0
+                    StrategyEvaluator.evaluate(candles, tp, sl, expectedInterval, costPerSide, state.regimeFilter, state.strategy) to
+                        StrategyEvaluator.compare(candles, tp, sl, expectedInterval, costPerSide, state.regimeFilter)
                 }
                 val metrics = evaluation.training
                 val current = _uiState.value
@@ -425,6 +443,7 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
                         isCalibrating = false,
                         metrics = metrics,
                         evaluation = evaluation,
+                        comparison = comparison,
                         userNotice = buildString {
                             if (metrics.totalTrades == 0) {
                                 append("Backtest hoàn tất nhưng phần tính Kelly (70% đầu của ${candles.size} nến) không có lệnh đóng nào; Kelly=0 nên không thể chạy mô phỏng. Hãy thử khung thời gian khác hoặc chạy lại sau.")
@@ -502,7 +521,8 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
             },
             startCapital = state.startCapital,
             backtestWinRate = metrics.winRate,
-            backtestExpectancy = metrics.expectancy
+            backtestExpectancy = metrics.expectancy,
+            strategy = state.strategy
         )
         changeSession("Đã bắt đầu phiên mô phỏng ${session.instId} · ${session.bar}. Phiên tiếp tục khi bạn đóng app.") {
             paperStore.start(session)
@@ -583,6 +603,7 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
                 
                 Thông số giả lập:
                 - Cặp giao dịch: ${session.instId} (Khung: ${session.bar})
+                - Chiến lược vào lệnh: ${session.strategy.label} (${session.strategy.rule})
                 - Vốn ban đầu: $${String.format(Locale.US, "%.2f", session.startCapital)}
                 - Vốn hiện tại: $${String.format(Locale.US, "%.2f", session.capital)}
                 - Lãi/Lỗ ròng: $${String.format(Locale.US, "%.2f", session.capital - session.startCapital)}

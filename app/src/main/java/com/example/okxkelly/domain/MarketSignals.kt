@@ -16,15 +16,16 @@ data class BookLevel(val price: Double, val quantity: Double)
 
 object MarketSignals {
     /** Reads the last closed candle with the backtest's own entry rule. Null when history is too short. */
-    fun read(candles: List<Candle>, regimeFilter: Boolean): SignalReading? {
+    fun read(candles: List<Candle>, regimeFilter: Boolean, strategy: EntryStrategy = EntryStrategy.RSI_REVERSAL): SignalReading? {
         val bars = KellyStrategy.normalizeCandles(candles.filter { it.confirm })
         if (bars.size < KellyStrategy.MIN_LIVE_CANDLES) return null
         val rsi = KellyStrategy.calculateRSI(bars)
+        val triggers = strategy.triggers(bars)
         val last = bars.lastIndex
         val state = when {
-            KellyStrategy.isEntrySignal(bars, rsi, last, regimeFilter) -> SignalState.BUY
-            KellyStrategy.crossedAboveOversold(rsi, last) -> SignalState.FILTERED
-            rsi[last] < KellyStrategy.OVERSOLD_LEVEL -> SignalState.OVERSOLD
+            KellyStrategy.isEntrySignal(strategy, bars, triggers, last, regimeFilter) -> SignalState.BUY
+            triggers[last] -> SignalState.FILTERED
+            strategy == EntryStrategy.RSI_REVERSAL && rsi[last] < KellyStrategy.OVERSOLD_LEVEL -> SignalState.OVERSOLD
             else -> SignalState.NONE
         }
         return SignalReading(bars[last].timestamp, bars[last].close, rsi[last], RegimeDetector.detect(bars), state)

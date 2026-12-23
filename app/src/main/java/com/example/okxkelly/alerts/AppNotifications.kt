@@ -15,7 +15,7 @@ import com.example.okxkelly.MainActivity
 import com.example.okxkelly.R
 
 enum class AlertChannel(val id: String, val label: String) {
-    SIGNALS("signals", "Tín hiệu RSI"),
+    SIGNALS("signals", "Tín hiệu mua"),
     PAPER("paper", "Phiên mô phỏng")
 }
 

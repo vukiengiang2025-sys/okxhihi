@@ -28,6 +28,7 @@ data class PaperSession(
     val startCapital: Double,
     val backtestWinRate: Double,
     val backtestExpectancy: Double,
+    val strategy: EntryStrategy = EntryStrategy.RSI_REVERSAL,
     val capital: Double = startCapital,
     val lastCandleTime: Long? = null,
     val lastClose: Double? = null,
@@ -56,13 +57,13 @@ object PaperEngine {
     /**
      * Replays every closed candle the session has not seen, using the backtest's execution rules.
      * The result depends only on the candles, so a session that was asleep catches up to the same state.
-     * [candles] must reach far enough back for the RSI to settle before the first unseen candle.
+     * [candles] must reach far enough back for the indicators to settle before the first unseen candle.
      */
     fun advance(session: PaperSession, candles: List<Candle>, intervalMillis: Long): PaperSession {
         if (!session.isRunning) return session
         val bars = KellyStrategy.normalizeCandles(candles.filter { it.confirm })
         if (bars.size < KellyStrategy.MIN_LIVE_CANDLES) {
-            error("Cần ít nhất ${KellyStrategy.MIN_LIVE_CANDLES} nến đã đóng để RSI khớp với backtest (nhận ${bars.size})")
+            error("Cần ít nhất ${KellyStrategy.MIN_LIVE_CANDLES} nến đã đóng để chỉ báo khớp với backtest (nhận ${bars.size})")
         }
         // The first call only sets the baseline; history from before the session never opens a trade.
         val since = session.lastCandleTime
@@ -73,12 +74,12 @@ object PaperEngine {
             return session.copy(end = PaperEnd.DATA_GAP)
         }
 
-        val rsi = KellyStrategy.calculateRSI(bars)
+        val triggers = session.strategy.triggers(bars)
         var current = session
         for (index in firstUnseen until bars.size) {
             val candle = bars[index]
             val trade = current.openTrade
-                ?: if (index >= KellyStrategy.MIN_ENTRY_INDEX && KellyStrategy.isEntrySignal(bars, rsi, index - 1, session.regimeFilter)) {
+                ?: if (index >= KellyStrategy.MIN_ENTRY_INDEX && KellyStrategy.isEntrySignal(session.strategy, bars, triggers, index - 1, session.regimeFilter)) {
                     Trade(entryPrice = candle.open, entryTime = candle.timestamp)
                 } else {
                     null

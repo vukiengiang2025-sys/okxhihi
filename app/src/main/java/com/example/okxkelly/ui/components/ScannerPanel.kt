@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.okxkelly.data.ScanResult
 import com.example.okxkelly.data.ScanRow
+import com.example.okxkelly.domain.EntryStrategy
 import com.example.okxkelly.domain.SignalState
 import com.example.okxkelly.ui.theme.BorderDark
 import com.example.okxkelly.ui.theme.LimeAccent
@@ -43,6 +44,7 @@ import java.util.Locale
 fun ScannerPanel(
     bar: String,
     regimeFilter: Boolean,
+    strategy: EntryStrategy,
     scan: ScanResult?,
     isScanning: Boolean,
     progress: String?,
@@ -57,8 +59,8 @@ fun ScannerPanel(
     Panel(modifier) {
         SectionTitle("QUÉT TÍN HIỆU · $bar")
         Caption(
-            "15 cặp USDT giao dịch nhiều nhất trên OKX" +
-                if (regimeFilter) ", chỉ nhận tín hiệu khi đi ngang." else "."
+            "15 cặp USDT giao dịch nhiều nhất trên OKX, theo chiến lược ${strategy.label}" +
+                if (!regimeFilter) "." else if (strategy.followsTrend) ", chỉ khi có xu hướng." else ", chỉ khi đi ngang."
         )
         Spacer(modifier = Modifier.height(10.dp))
         Button(

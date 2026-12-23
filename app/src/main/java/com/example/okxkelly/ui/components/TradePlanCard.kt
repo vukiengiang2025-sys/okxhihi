@@ -126,7 +126,7 @@ private fun PlanRows(
 
 private fun signalText(reading: SignalReading): String = when (reading.state) {
     SignalState.BUY -> "Có tín hiệu mua ở nến vừa đóng"
-    SignalState.FILTERED -> "RSI có tín hiệu nhưng bộ lọc regime đã loại"
+    SignalState.FILTERED -> "Có tín hiệu nhưng bộ lọc regime đã loại"
     SignalState.OVERSOLD -> "RSI dưới 30, chờ cắt lên lại"
     SignalState.NONE -> "Chưa có tín hiệu"
 }

@@ -13,6 +13,7 @@ import com.example.okxkelly.data.ScanRow
 import com.example.okxkelly.data.StrategyConfigStore
 import com.example.okxkelly.data.api.NetworkClients
 import com.example.okxkelly.data.api.OkxIntervals
+import com.example.okxkelly.domain.EntryStrategy
 import com.example.okxkelly.domain.SignalState
 import java.io.IOException
 import java.math.BigDecimal
@@ -31,10 +32,10 @@ class SignalAlertWorker(context: Context, params: WorkerParameters) : CoroutineW
             return Result.success()
         }
         return try {
-            MarketRepository(NetworkClients.okxService).scan(config.bar, config.regimeFilter).rows
+            MarketRepository(NetworkClients.okxService).scan(config.bar, config.regimeFilter, config.strategy).rows
                 .filter { it.reading.state == SignalState.BUY }
-                .filter { store.markNotified(it.instId, config.bar, it.reading.candleTime) }
-                .forEach { SignalAlerts.notify(applicationContext, it, config.bar) }
+                .filter { store.markNotified(it.instId, config.bar, config.strategy, it.reading.candleTime) }
+                .forEach { SignalAlerts.notify(applicationContext, it, config.bar, config.strategy) }
             Result.success()
         } catch (_: IOException) {
             Result.retry()
@@ -63,14 +64,14 @@ object SignalAlerts {
         workManager.enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
     }
 
-    fun notify(context: Context, row: ScanRow, bar: String) {
+    fun notify(context: Context, row: ScanRow, bar: String, strategy: EntryStrategy) {
         val price = BigDecimal.valueOf(row.price).stripTrailingZeros().toPlainString()
         AppNotifications.post(
             context,
             AlertChannel.SIGNALS,
             row.instId.hashCode(),
-            "${row.instId} · $bar: RSI cắt lên 30",
-            "Giá $price. Kiểm tra backtest của cặp này trước khi vào lệnh."
+            "${row.instId} · $bar: ${strategy.label}",
+            "${strategy.rule}. Giá $price. Kiểm tra backtest của cặp này trước khi vào lệnh."
         )
     }
 }

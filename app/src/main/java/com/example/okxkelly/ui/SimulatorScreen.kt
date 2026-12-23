@@ -86,13 +86,18 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.okxkelly.domain.EntryStrategy
+import com.example.okxkelly.domain.Verdict
+import com.example.okxkelly.ui.components.CandleChartCard
 import com.example.okxkelly.ui.components.EquityChart
 import com.example.okxkelly.ui.components.EvaluationCard
 import com.example.okxkelly.ui.components.PaperSessionCard
 import com.example.okxkelly.ui.components.ScannerPanel
 import com.example.okxkelly.ui.components.SettingsDialog
+import com.example.okxkelly.ui.components.StrategyComparisonCard
 import com.example.okxkelly.ui.components.TradeLogItem
 import com.example.okxkelly.ui.components.TradePlanCard
+import com.example.okxkelly.ui.components.VerdictCard
 import com.example.okxkelly.ui.components.price
 import com.example.okxkelly.ui.components.signedPercent
 import com.example.okxkelly.ui.theme.BgDark
@@ -105,12 +110,7 @@ import com.example.okxkelly.ui.theme.TextMuted
 import com.example.okxkelly.ui.theme.TextPrimary
 import com.example.okxkelly.ui.theme.TextSecondary
 import com.example.okxkelly.ui.theme.WinGreen
-import java.text.DecimalFormat
-import java.text.DecimalFormatSymbols
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
-import java.util.TimeZone
 
 private const val TAB_ANALYSIS = 0
 private const val TAB_SCAN = 1
@@ -231,6 +231,7 @@ fun SimulatorScreen(
                     ScannerPanel(
                         bar = state.bar,
                         regimeFilter = state.regimeFilter,
+                        strategy = state.strategy,
                         scan = state.scan,
                         isScanning = state.isScanning,
                         progress = state.scanProgress,
@@ -252,6 +253,7 @@ fun SimulatorScreen(
                     ParametersCard(
                         state = state,
                         onInstIdChange = { viewModel.updateInstId(it) },
+                        onStrategyChange = { viewModel.updateStrategy(it) },
                         onBarChange = { viewModel.updateBar(it) },
                         onHistoryLimitChange = { viewModel.updateHistoryLimit(it) },
                         onCapitalChange = { viewModel.updateStartCapital(it) },
@@ -265,6 +267,33 @@ fun SimulatorScreen(
                         onMaxTradesChange = { viewModel.updateMaxTrades(it) }
                     )
                     Spacer(modifier = Modifier.height(16.dp))
+                }
+
+                state.evaluation?.let { evaluation ->
+                    item {
+                        VerdictCard(Verdict.of(evaluation, state.report?.totalReturn), evaluation.strategy.label)
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
+                }
+
+                item {
+                    CandleChartCard(
+                        candles = state.liveCandles,
+                        trades = state.evaluation?.let { it.closedTrades + listOfNotNull(it.openTrade) }.orEmpty(),
+                        tpRatio = state.evaluation?.tpRatio ?: 0.0,
+                        slRatio = state.evaluation?.slRatio ?: 0.0,
+                        instId = state.instId,
+                        bar = state.bar,
+                        isLoading = state.isCalibrating
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+
+                if (state.comparison.isNotEmpty()) {
+                    item {
+                        StrategyComparisonCard(state.comparison, state.strategy, onSelect = { viewModel.switchStrategy(it) })
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
                 }
 
                 item {
@@ -299,15 +328,6 @@ fun SimulatorScreen(
                     }
                 }
 
-                item {
-                    MarketCandlesCard(
-                        candles = state.liveCandles,
-                        instId = state.instId,
-                        bar = state.bar,
-                        isLoading = state.isCalibrating
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                }
             }
 
             if (mainTab == TAB_SIMULATION) {
@@ -604,6 +624,7 @@ private fun HeaderSection(
 private fun ParametersCard(
     state: SimulatorUiState,
     onInstIdChange: (String) -> Unit,
+    onStrategyChange: (EntryStrategy) -> Unit,
     onBarChange: (String) -> Unit,
     onHistoryLimitChange: (Int) -> Unit,
     onCapitalChange: (Double) -> Unit,
@@ -688,6 +709,17 @@ private fun ParametersCard(
                 }
             }
         }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        DropdownField(
+            label = "CHIẾN LƯỢC",
+            selected = state.strategy,
+            options = EntryStrategy.entries.map { it to it.label },
+            onSelect = onStrategyChange,
+            modifier = Modifier.fillMaxWidth().testTag("strategy_dropdown")
+        )
+        Text(state.strategy.rule, color = TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
 
         Spacer(modifier = Modifier.height(10.dp))
 
@@ -835,7 +867,7 @@ private fun ParametersCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text("Lọc theo regime", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                Text("Chỉ vào lệnh khi thị trường đi ngang; cần hơn 200 nến", color = TextSecondary, fontSize = 11.sp)
+                Text("Chỉ vào lệnh khi thị trường ${if (state.strategy.followsTrend) "có xu hướng" else "đi ngang"}; cần hơn 200 nến", color = TextSecondary, fontSize = 11.sp)
             }
             Switch(checked = state.regimeFilter, onCheckedChange = null)
         }
@@ -923,64 +955,6 @@ private fun <T> DropdownField(
                         expanded = false
                     }
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun MarketCandlesCard(
-    candles: List<com.example.okxkelly.data.model.Candle>,
-    instId: String,
-    bar: String,
-    isLoading: Boolean
-) {
-    val utcFormat = remember { SimpleDateFormat("yyyy-MM-dd HH:mm 'UTC'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") } }
-    val priceFormat = remember { DecimalFormat("0.########", DecimalFormatSymbols(Locale.US)) }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, BorderDark, RoundedCornerShape(12.dp))
-            .background(SurfaceDark, RoundedCornerShape(12.dp))
-            .padding(14.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("DỮ LIỆU NẾN OKX", color = LimeAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-            Spacer(modifier = Modifier.weight(1f))
-            if (isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(14.dp).semantics { contentDescription = "Đang tải nến OKX" },
-                    color = LimeAccent,
-                    strokeWidth = 2.dp
-                )
-            } else if (candles.isNotEmpty()) {
-                Text("${candles.size} nến đóng", color = TextSecondary, fontSize = 10.sp)
-            }
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        if (candles.isEmpty()) {
-            Text(
-                text = if (isLoading) "Đang yêu cầu dữ liệu công khai $instId · $bar…" else "Chưa có dữ liệu. Nhấn Backtest OKX để tải nến; không cần nhập OKX API key/secret.",
-                color = TextSecondary,
-                fontSize = 11.sp,
-                lineHeight = 16.sp
-            )
-        } else {
-            Text("$instId · $bar · ${candles.size} nến xác nhận", color = TextSecondary, fontSize = 10.sp)
-            Spacer(modifier = Modifier.height(6.dp))
-            candles.asReversed().take(5).forEach { candle ->
-                Text(
-                    text = utcFormat.format(Date(candle.timestamp)),
-                    color = TextMuted,
-                    fontSize = 11.sp
-                )
-                Text(
-                    text = "Mở ${priceFormat.format(candle.open)}  Cao ${priceFormat.format(candle.high)}\nThấp ${priceFormat.format(candle.low)}  Đóng ${priceFormat.format(candle.close)}",
-                    color = TextPrimary,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-                Spacer(modifier = Modifier.height(5.dp))
             }
         }
     }
