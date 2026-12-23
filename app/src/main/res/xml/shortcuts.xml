@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="scan"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_scan">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.example.okxkelly.MainActivity"
+            android:targetPackage="com.aistudio.okxkelly.kxmpzq">
+            <extra android:name="tab" android:value="SCAN" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="paper"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_paper">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.example.okxkelly.MainActivity"
+            android:targetPackage="com.aistudio.okxkelly.kxmpzq">
+            <extra android:name="tab" android:value="PAPER" />
+        </intent>
+    </shortcut>
+</shortcuts>

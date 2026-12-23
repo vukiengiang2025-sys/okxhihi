@@ -23,11 +23,4 @@ object OkxIntervals {
             null
         }
     }
-
-    fun livePollingDelayMillis(intervalMillis: Long): Long = when {
-        intervalMillis <= 60_000L -> 3_000L
-        intervalMillis <= 15L * 60_000L -> 10_000L
-        intervalMillis <= 60L * 60_000L -> 30_000L
-        else -> 60_000L
-    }
 }

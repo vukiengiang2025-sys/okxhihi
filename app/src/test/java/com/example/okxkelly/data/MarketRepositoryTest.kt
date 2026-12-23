@@ -28,7 +28,9 @@ class MarketRepositoryTest {
             "LOW-USDT" -> OkxCandleResponse("0", data = rows(falling))
             else -> throw IOException("offline")
         }
-        override suspend fun getHistoryCandles(instId: String, bar: String, limit: Int, after: String?) = OkxCandleResponse("0")
+        val history = (1L..1_000L).map { listOf("${it * 60_000}", "1", "1", "1", "1", "1", "1", "1", "1") }.asReversed()
+        override suspend fun getHistoryCandles(instId: String, bar: String, limit: Int, after: String?) =
+            OkxCandleResponse("0", data = history.filter { after == null || it[0].toLong() < after.toLong() }.take(limit))
         override suspend fun getTickers(instType: String) = OkxTickerResponse(
             "0",
             data = listOf(
@@ -50,6 +52,23 @@ class MarketRepositoryTest {
         assertEquals(SignalState.BUY, result.rows.first().reading.state)
         assertEquals(0.1, result.rows.first().change24h!!, 1e-9)
         assertEquals(listOf("BAD-USDT"), result.failedPairs)
+    }
+
+    @Test fun scanCanBeLimitedToTheWatchlist() = runBlocking {
+        val result = MarketRepository(FakeApi()).scan("1H", regimeFilter = false, watchlist = setOf("LOW-USDT"))
+        assertEquals(listOf("LOW-USDT"), result.rows.map { it.instId })
+        assertEquals(emptyList<String>(), result.failedPairs)
+    }
+
+    @Test fun longAbsenceLoadsHistoryBackToTheLastSeenCandle() = runBlocking {
+        val repository = MarketRepository(FakeApi())
+        val now = 1_001L * 60_000
+        val caughtUp = repository.candlesSince("LOW-USDT", "1m", since = 600L * 60_000, now = now)
+        assertEquals(1_000L * 60_000, caughtUp.last().timestamp)
+        // 401 missed bars plus the 300-bar warm-up.
+        assertEquals(701, caughtUp.size)
+        assertEquals(150, repository.candlesSince("LOW-USDT", "1m", since = now - 90 * 60_000, now = now).size)
+        assertEquals(150, repository.candlesSince("LOW-USDT", "1m", since = null, now = now).size)
     }
 
     @Test fun snapshotKeepsMissingFundingNull() = runBlocking {

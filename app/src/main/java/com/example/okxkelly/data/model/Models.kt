@@ -2,6 +2,7 @@ package com.example.okxkelly.data.model
 
 import kotlinx.serialization.Serializable
 
+@Serializable
 data class Candle(
     val timestamp: Long,
     val open: Double,
@@ -14,14 +15,17 @@ data class Candle(
     val confirm: Boolean
 )
 
+@Serializable
 data class Trade(
     val type: String = "BUY",
     val entryPrice: Double,
-    var exitPrice: Double? = null,
+    val exitPrice: Double? = null,
     val entryTime: Long,
-    var exitTime: Long? = null,
-    var profitRatio: Double? = null,
-    var won: Boolean? = null
+    val exitTime: Long? = null,
+    val profitRatio: Double? = null,
+    val won: Boolean? = null,
+    /** Highest price since entry. Only kept for trailing stops. */
+    val peakPrice: Double? = null
 )
 
 data class SimMetrics(
@@ -35,11 +39,6 @@ data class SimMetrics(
     val kellyFraction: Double, // Kelly fraction used for sizing, shrunk for sample size
     val rawKellyFraction: Double = kellyFraction, // Textbook f* before shrinkage
     val expectancy: Double = 0.0 // Average net profit ratio per closed trade
-)
-
-data class CapitalPoint(
-    val time: String,
-    val capital: Double
 )
 
 @Serializable

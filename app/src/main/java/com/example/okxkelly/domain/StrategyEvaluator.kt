@@ -13,6 +13,9 @@ data class StrategyEvaluation(
     val training: SimMetrics,
     val validation: SimMetrics,
     val validationOtherFilter: SimMetrics,
+    val strategy: EntryStrategy,
+    val tpRatio: Double,
+    val slRatio: Double,
     val regimeFilter: Boolean,
     val closedTrades: List<Trade>,
     val validationTrades: List<Trade>,
@@ -20,6 +23,9 @@ data class StrategyEvaluation(
     val openTrade: Trade?,
     val currentRegime: MarketRegime?
 )
+
+/** Results of one strategy on the split used by [StrategyEvaluation]. */
+data class StrategyComparison(val strategy: EntryStrategy, val training: SimMetrics, val validation: SimMetrics)
 
 object StrategyEvaluator {
     const val TRAINING_SHARE = 0.7
@@ -30,7 +36,9 @@ object StrategyEvaluator {
         slPercent: Double,
         expectedIntervalMillis: Long,
         costPerSide: Double,
-        regimeFilter: Boolean
+        regimeFilter: Boolean,
+        strategy: EntryStrategy = EntryStrategy.RSI_REVERSAL,
+        exits: ExitRules = ExitRules()
     ): StrategyEvaluation {
         val bars = KellyStrategy.normalizeCandles(candles.filter { it.confirm })
         require(bars.size >= 2) { "Not enough candles to split into training and validation" }
@@ -38,7 +46,7 @@ object StrategyEvaluator {
         val splitTime = firstValidationBar.timestamp
 
         fun run(filter: Boolean) =
-            KellyStrategy.backtestDetailed(bars, tpPercent, slPercent, expectedIntervalMillis, costPerSide, filter)
+            KellyStrategy.backtestDetailed(bars, tpPercent, slPercent, expectedIntervalMillis, costPerSide, filter, strategy, exits)
         fun metrics(trades: List<Trade>) = KellyStrategy.computeMetrics(trades, tpPercent, slPercent, costPerSide)
         fun validationTradesOf(result: BacktestResult) = result.closedTrades.filter { it.entryTime >= splitTime }
 
@@ -48,6 +56,9 @@ object StrategyEvaluator {
             training = metrics(selected.closedTrades.filter { (it.exitTime ?: Long.MAX_VALUE) < splitTime }),
             validation = metrics(validationTradesOf(selected)),
             validationOtherFilter = metrics(validationTradesOf(run(!regimeFilter))),
+            strategy = strategy,
+            tpRatio = tpPercent,
+            slRatio = slPercent,
             regimeFilter = regimeFilter,
             closedTrades = selected.closedTrades,
             validationTrades = validationTradesOf(selected),
@@ -55,5 +66,19 @@ object StrategyEvaluator {
             openTrade = selected.openTrade,
             currentRegime = RegimeDetector.detect(bars)
         )
+    }
+
+    /** Evaluates every strategy with the same settings, so only the entry rule differs. */
+    fun compare(
+        candles: List<Candle>,
+        tpPercent: Double,
+        slPercent: Double,
+        expectedIntervalMillis: Long,
+        costPerSide: Double,
+        regimeFilter: Boolean,
+        exits: ExitRules = ExitRules()
+    ): List<StrategyComparison> = EntryStrategy.entries.map { strategy ->
+        val result = evaluate(candles, tpPercent, slPercent, expectedIntervalMillis, costPerSide, regimeFilter, strategy, exits)
+        StrategyComparison(strategy, result.training, result.validation)
     }
 }
