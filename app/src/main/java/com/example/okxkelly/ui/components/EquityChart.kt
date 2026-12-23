@@ -18,25 +18,27 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import com.example.okxkelly.ui.theme.BorderDark
-import com.example.okxkelly.ui.theme.LimeAccent
-import com.example.okxkelly.ui.theme.SurfaceDark
+import com.example.okxkelly.ui.theme.Accent
+import com.example.okxkelly.ui.theme.BorderColor
+import com.example.okxkelly.ui.theme.LossRed
+import com.example.okxkelly.ui.theme.SurfaceColor
 import com.example.okxkelly.ui.theme.TextMuted
 import com.example.okxkelly.ui.theme.TextPrimary
 import com.example.okxkelly.ui.theme.TextSecondary
+import com.example.okxkelly.ui.theme.WinGreen
 import java.util.Locale
+import kotlin.math.abs
 
 @Composable
 fun EquityChart(
@@ -48,8 +50,8 @@ fun EquityChart(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(SurfaceDark, RoundedCornerShape(12.dp))
-            .border(1.dp, BorderDark, RoundedCornerShape(12.dp))
+            .background(SurfaceColor, RoundedCornerShape(12.dp))
+            .border(1.dp, BorderColor, RoundedCornerShape(12.dp))
             .padding(16.dp)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -59,17 +61,16 @@ fun EquityChart(
             ) {
                 Column {
                     Text(
-                        text = "VỐN MÔ PHỎNG HIỆN TẠI",
+                        text = "Vốn mô phỏng",
                         color = TextSecondary,
-                        fontSize = 10.sp,
-                        letterSpacing = 1.5.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = String.format(Locale.US, "$%.2f", currentCapital),
+                        text = money(currentCapital),
                         color = TextPrimary,
-                        fontSize = 32.sp,
+                        fontSize = 26.sp,
                         fontWeight = FontWeight.Light,
                         fontFamily = FontFamily.Monospace
                     )
@@ -81,12 +82,12 @@ fun EquityChart(
                     Text(
                         text = "Lãi/lỗ",
                         color = TextMuted,
-                        fontSize = 10.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = String.format(Locale.US, "%s$%.2f (%.1f%%)", if (pnl >= 0) "+" else "", pnl, pnlPercent),
-                        color = if (pnl >= 0) Color(0xFF34D399) else Color(0xFFF87171),
+                        text = "${if (pnl >= 0.0) "+" else "-"}${money(abs(pnl))} (${signedPercent(pnlPercent / 100)})",
+                        color = if (pnl >= 0) WinGreen else LossRed,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace
@@ -106,8 +107,7 @@ fun EquityChart(
                     Text(
                         text = "Chưa có lệnh nào đóng",
                         color = TextMuted,
-                        fontSize = 11.sp,
-                        letterSpacing = 2.sp,
+                        fontSize = 13.sp,
                         fontFamily = FontFamily.Monospace
                     )
                 }
@@ -132,7 +132,7 @@ fun EquityChart(
                     for (i in 0..gridSteps) {
                         val y = h * (i.toFloat() / gridSteps)
                         drawLine(
-                            color = Color(0x1AFFFFFF),
+                            color = BorderColor,
                             start = Offset(0f, y),
                             end = Offset(w, y),
                             strokeWidth = 1f,
@@ -179,8 +179,8 @@ fun EquityChart(
                         path = fillPath,
                         brush = Brush.verticalGradient(
                             colors = listOf(
-                                LimeAccent.copy(alpha = 0.25f),
-                                LimeAccent.copy(alpha = 0.0f)
+                                Accent.copy(alpha = 0.25f),
+                                Accent.copy(alpha = 0.0f)
                             ),
                             startY = 0f,
                             endY = h
@@ -190,7 +190,7 @@ fun EquityChart(
                     // Draw Stroke Line
                     drawPath(
                         path = linePath,
-                        color = LimeAccent,
+                        color = Accent,
                         style = Stroke(
                             width = 3.dp.toPx(),
                             cap = StrokeCap.Round,
@@ -201,12 +201,12 @@ fun EquityChart(
                     // Draw End Dot
                     val lastPt = points.last()
                     drawCircle(
-                        color = LimeAccent.copy(alpha = 0.35f),
+                        color = Accent.copy(alpha = 0.35f),
                         radius = 8.dp.toPx(),
                         center = lastPt
                     )
                     drawCircle(
-                        color = LimeAccent,
+                        color = Accent,
                         radius = 4.dp.toPx(),
                         center = lastPt
                     )

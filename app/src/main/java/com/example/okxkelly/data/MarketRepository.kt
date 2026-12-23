@@ -35,6 +35,7 @@ data class ScanRow(
 /** [failedPairs] had no usable candles, so their signals are unknown rather than absent. */
 data class ScanResult(val bar: String, val rows: List<ScanRow>, val failedPairs: List<String>)
 
+const val SCAN_PAIR_COUNT = 15
 private const val SCAN_PAUSE_MS = 100L
 
 /** One live page still leaves over 201 warm-up bars, enough for RSI and the regime filter, before this many new ones. */
@@ -42,11 +43,10 @@ private const val MAX_MISSED_IN_LIVE_PAGE = 90L
 private val STABLE_BASES = setOf("USDC", "DAI", "TUSD", "FDUSD", "USDE", "PYUSD", "USDG", "USD1", "RLUSD", "EURT")
 
 /** Most traded USDT spot pairs, without stablecoin pairs whose RSI carries no trading information. */
-fun topPairs(tickers: List<OkxTicker>, count: Int): List<OkxTicker> = tickers
+fun topPairs(tickers: List<OkxTicker>): List<OkxTicker> = tickers
     .filter { it.instId.endsWith("-USDT") && it.instId.substringBefore('-') !in STABLE_BASES }
     .filter { (it.last.toDoubleOrNull() ?: 0.0) > 0.0 }
     .sortedByDescending { it.volCcy24h.toDoubleOrNull() ?: 0.0 }
-    .take(count)
 
 fun parseBookLevels(rows: List<List<String>>): List<BookLevel> = rows.mapNotNull { row ->
     val price = row.getOrNull(0)?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: return@mapNotNull null
@@ -86,16 +86,33 @@ class MarketRepository(private val api: OkxApiService) {
         )
     }
 
+    /** USDT spot pairs, most traded first. */
+    suspend fun pairs(): List<OkxTicker> {
+        val response = api.getTickers()
+        if (response.code != "0") error(response.msg?.takeIf { it.isNotBlank() } ?: "OKX API error (${response.code})")
+        return topPairs(response.data)
+    }
+
+    /** Candles since [since] including the forming one, on the finest timeframe that covers the period in one page. */
+    suspend fun priceHistory(instId: String, since: Long, now: Long = System.currentTimeMillis()): List<Candle> {
+        val bar = listOf("1m", "15m", "1H", "4H").firstOrNull {
+            (now - since) / OkxIntervals.intervalMillis(it)!! < KellyStrategy.LIVE_CANDLE_LIMIT - 1
+        } ?: "1D"
+        val response = api.getCandles(instId, bar, KellyStrategy.LIVE_CANDLE_LIMIT)
+        if (response.code != "0") error(response.msg?.takeIf { it.isNotBlank() } ?: "OKX API error (${response.code})")
+        return KellyStrategy.normalizeCandles(response.data.mapNotNull(::parseOkxCandle))
+    }
+
+    /** Scans the most traded pairs, or only [watchlist] when given. */
     suspend fun scan(
         bar: String,
         regimeFilter: Boolean,
         strategy: EntryStrategy = EntryStrategy.RSI_REVERSAL,
-        pairCount: Int = 15,
+        watchlist: Set<String>? = null,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
     ): ScanResult {
-        val response = api.getTickers()
-        if (response.code != "0") error(response.msg?.takeIf { it.isNotBlank() } ?: "OKX API error (${response.code})")
-        val pairs = topPairs(response.data, pairCount)
+        val all = pairs()
+        val pairs = if (watchlist == null) all.take(SCAN_PAIR_COUNT) else all.filter { it.instId in watchlist }
         val failed = mutableListOf<String>()
         val rows = pairs.mapIndexedNotNull { index, ticker ->
             if (index > 0) delay(SCAN_PAUSE_MS)

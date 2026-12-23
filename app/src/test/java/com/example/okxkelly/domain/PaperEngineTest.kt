@@ -1,8 +1,11 @@
 package com.example.okxkelly.domain
 
+import com.example.okxkelly.alerts.mayHaveNewCandle
 import com.example.okxkelly.alerts.paperUpdateText
+import com.example.okxkelly.alerts.weeklyReportText
 import com.example.okxkelly.data.PaperSessionStore
 import com.example.okxkelly.data.model.Candle
+import com.example.okxkelly.ui.tradesCsv
 import java.io.File
 import kotlin.math.exp
 import kotlin.random.Random
@@ -98,28 +101,70 @@ class PaperEngineTest {
         assertEquals(result.trades.first().exitTime, result.lastCandleTime)
     }
 
-    @Test fun storeSurvivesRestartAndProtectsARunningSession() {
+    @Test fun storeSurvivesRestartAndGuardsEndedSessions() {
         val file = File(folder.root, "paper.json")
         val store = PaperSessionStore(file)
-        assertNull(store.session.value)
         assertTrue(store.start(session()))
-        assertFalse(store.start(session().copy(id = 2L)))
+        assertTrue(store.start(session().copy(id = 2L, instId = "ETH-USDT")))
+        assertFalse("ids must stay unique", store.start(session().copy(id = 2L)))
         val candles = randomWalk(3_000)
         store.update(1L) { PaperEngine.advance(it.copy(lastCandleTime = candles[200].timestamp), candles, interval) }
-        val saved = store.session.value!!
-        assertTrue(saved.closedCount > 0)
-        assertEquals(saved, PaperSessionStore(file).session.value)
+        assertTrue(store.sessions.value.last().closedCount > 0)
+        assertEquals(store.sessions.value, PaperSessionStore(file).sessions.value)
 
         assertNull(store.update(9L) { it.copy(capital = 0.0) })
         assertNotNull(store.update(1L) { it.copy(end = PaperEnd.STOPPED) })
         // A download that finishes after the stop must not revive the session.
         assertNull(store.update(1L) { it.copy(end = null) })
-        assertTrue(store.start(session().copy(id = 2L)))
+        store.delete(2L)
+        assertEquals("a running session cannot be deleted", 2, store.sessions.value.size)
+        store.delete(1L)
+        assertEquals(listOf(2L), store.sessions.value.map { it.id })
     }
 
-    @Test fun unreadableFileIsIgnored() {
+    @Test fun storeLimitsRunningAndEndedSessions() {
+        val store = PaperSessionStore(File(folder.root, "paper.json"))
+        for (id in 1L..PaperSessionStore.MAX_RUNNING) assertTrue(store.start(session().copy(id = id)))
+        assertFalse(store.start(session().copy(id = 99L)))
+        for (id in 100L..160L) {
+            store.update(if (id == 100L) 1L else id - 1) { it.copy(end = PaperEnd.STOPPED) }
+            assertTrue(store.start(session().copy(id = id)))
+        }
+        assertEquals(PaperSessionStore.MAX_RUNNING, store.sessions.value.count { it.isRunning })
+        assertEquals(PaperSessionStore.MAX_ENDED, store.sessions.value.count { !it.isRunning })
+        assertTrue("the newest ended session is kept", store.sessions.value.any { it.id == 159L })
+    }
+
+    @Test fun unreadableFileIsSetAside() {
         val file = File(folder.root, "paper.json").apply { writeText("{broken") }
-        assertNull(PaperSessionStore(file).session.value)
+        assertEquals(emptyList<PaperSession>(), PaperSessionStore(file).sessions.value)
+        assertEquals("{broken", File(folder.root, "paper.json.bad").readText())
+    }
+
+    @Test fun pollsOnlyWhenACandleCanHaveClosed() {
+        val waiting = session(lastCandleTime = 10 * interval)
+        assertFalse(waiting.mayHaveNewCandle(12 * interval - 1))
+        assertTrue(waiting.mayHaveNewCandle(12 * interval))
+        assertTrue(session().mayHaveNewCandle(0L))
+    }
+
+    @Test fun weeklyReportCountsOnlyRecentTrades() {
+        val candles = randomWalk(3_000)
+        val run = PaperEngine.advance(session(lastCandleTime = candles[200].timestamp), candles, interval)
+        val recent = run.trades.first()
+        val text = weeklyReportText(listOf(run), since = recent.exitTime!!)!!
+        assertTrue(text, text.contains(": 1 lệnh"))
+        assertNull(weeklyReportText(listOf(run.copy(end = PaperEnd.STOPPED)), since = Long.MAX_VALUE))
+        assertTrue(weeklyReportText(listOf(session()), since = 0L)!!.contains("chưa đóng lệnh nào"))
+    }
+
+    @Test fun csvHasOneLinePerTradeOldestFirst() {
+        val candles = randomWalk(3_000)
+        val run = PaperEngine.advance(session(lastCandleTime = candles[200].timestamp), candles, interval)
+        val lines = tradesCsv(run).trim().lines()
+        assertEquals(run.closedCount + 1, lines.size)
+        assertEquals(lines.first().split(",").size, lines[1].split(",").size)
+        assertTrue(lines[1].contains(run.trades.last().entryPrice.toString()))
     }
 
     @Test fun updateTextReportsOnlyChanges() {

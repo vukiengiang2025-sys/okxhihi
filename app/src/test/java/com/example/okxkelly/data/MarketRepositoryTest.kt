@@ -54,6 +54,12 @@ class MarketRepositoryTest {
         assertEquals(listOf("BAD-USDT"), result.failedPairs)
     }
 
+    @Test fun scanCanBeLimitedToTheWatchlist() = runBlocking {
+        val result = MarketRepository(FakeApi()).scan("1H", regimeFilter = false, watchlist = setOf("LOW-USDT"))
+        assertEquals(listOf("LOW-USDT"), result.rows.map { it.instId })
+        assertEquals(emptyList<String>(), result.failedPairs)
+    }
+
     @Test fun longAbsenceLoadsHistoryBackToTheLastSeenCandle() = runBlocking {
         val repository = MarketRepository(FakeApi())
         val now = 1_001L * 60_000

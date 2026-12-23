@@ -38,8 +38,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.okxkelly.data.model.Candle
 import com.example.okxkelly.data.model.Trade
-import com.example.okxkelly.ui.theme.BorderDark
-import com.example.okxkelly.ui.theme.LimeAccent
+import com.example.okxkelly.ui.theme.Accent
+import com.example.okxkelly.ui.theme.BorderColor
 import com.example.okxkelly.ui.theme.LossRed
 import com.example.okxkelly.ui.theme.TextPrimary
 import com.example.okxkelly.ui.theme.TextSecondary
@@ -63,9 +63,9 @@ fun CandleChartCard(
     modifier: Modifier = Modifier
 ) {
     Panel(modifier) {
-        SectionTitle("BIỂU ĐỒ NẾN · $instId · $bar")
+        SectionTitle("Biểu đồ $instId · $bar")
         if (candles.isEmpty()) {
-            Caption(if (isLoading) "Đang tải nến…" else "Nhấn Backtest OKX để tải nến.")
+            Caption(if (isLoading) "Đang tải nến…" else "Nhấn Backtest để tải nến.")
             return@Panel
         }
 
@@ -87,7 +87,7 @@ fun CandleChartCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             WINDOW_SIZES.forEach { option ->
                 TextButton(onClick = { size = option }) {
-                    Text("$option nến", color = if (option == size) LimeAccent else TextSecondary, fontSize = 13.sp)
+                    Text("$option nến", color = if (option == size) Accent else TextSecondary, fontSize = 13.sp)
                 }
             }
         }
@@ -171,7 +171,7 @@ private fun DrawScope.drawCandles(
 
     labels.forEachIndexed { step, label ->
         val lineY = top + chartHeight * step / 4
-        drawLine(BorderDark, Offset(0f, lineY), Offset(chartWidth, lineY))
+        drawLine(BorderColor, Offset(0f, lineY), Offset(chartWidth, lineY))
         drawText(label, topLeft = Offset(size.width - label.size.width, lineY - label.size.height / 2f))
     }
 
@@ -221,5 +221,5 @@ private fun DrawScope.drawEntryMarker(tip: Offset) {
         lineTo(tip.x + half, tip.y + half * 1.6f)
         close()
     }
-    drawPath(path, LimeAccent)
+    drawPath(path, Accent)
 }

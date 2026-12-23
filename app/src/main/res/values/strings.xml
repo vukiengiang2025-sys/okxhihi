@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">OKX Kelly Trading Simulator</string>
+    <string name="widget_description">Vốn và lệnh đang mở của các phiên mô phỏng</string>
 </resources>

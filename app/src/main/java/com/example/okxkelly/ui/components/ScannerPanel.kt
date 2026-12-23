@@ -1,9 +1,5 @@
 package com.example.okxkelly.ui.components
 
-import android.Manifest
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,35 +7,30 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.okxkelly.data.SCAN_PAIR_COUNT
 import com.example.okxkelly.data.ScanResult
 import com.example.okxkelly.data.ScanRow
 import com.example.okxkelly.domain.EntryStrategy
 import com.example.okxkelly.domain.SignalState
-import com.example.okxkelly.ui.theme.BorderDark
-import com.example.okxkelly.ui.theme.LimeAccent
+import com.example.okxkelly.ui.theme.Accent
+import com.example.okxkelly.ui.theme.BorderColor
 import com.example.okxkelly.ui.theme.LossRed
 import com.example.okxkelly.ui.theme.TextPrimary
 import com.example.okxkelly.ui.theme.TextSecondary
 import com.example.okxkelly.ui.theme.WinGreen
 import java.util.Locale
 
-/** Scans the most traded pairs with the current strategy settings and controls background alerts. */
+/** Scans the most traded pairs, or the watchlist, with the current strategy settings. */
 @Composable
 fun ScannerPanel(
     bar: String,
@@ -48,52 +39,35 @@ fun ScannerPanel(
     scan: ScanResult?,
     isScanning: Boolean,
     progress: String?,
-    alertsEnabled: Boolean,
-    alertsSupported: Boolean,
+    watchlist: Set<String>,
+    scanWatchlist: Boolean,
     onScan: () -> Unit,
     onSelect: (instId: String, bar: String) -> Unit,
-    onAlertsChange: (Boolean) -> Unit,
+    onToggleWatch: (String) -> Unit,
+    onScanWatchlistChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { onAlertsChange(true) }
     Panel(modifier) {
-        SectionTitle("QUÉT TÍN HIỆU · $bar")
+        SectionTitle("Quét tín hiệu mua · $bar")
         Caption(
-            "15 cặp USDT giao dịch nhiều nhất trên OKX, theo chiến lược ${strategy.label}" +
+            (if (scanWatchlist && watchlist.isNotEmpty()) "Danh sách theo dõi" else "$SCAN_PAIR_COUNT cặp USDT giao dịch nhiều nhất trên OKX") + ", chiến lược ${strategy.label}" +
                 if (!regimeFilter) "." else if (strategy.followsTrend) ", chỉ khi có xu hướng." else ", chỉ khi đi ngang."
         )
         Spacer(modifier = Modifier.height(10.dp))
-        Button(
+        PrimaryButton(
+            if (isScanning) "Đang quét ${progress.orEmpty()}" else "Quét ngay",
             onClick = onScan,
             enabled = !isScanning,
-            colors = ButtonDefaults.buttonColors(containerColor = LimeAccent, contentColor = Color.Black),
             modifier = Modifier.fillMaxWidth().testTag("scan_button")
-        ) {
-            Text(if (isScanning) "Đang quét ${progress.orEmpty()}" else "Quét ngay", fontWeight = FontWeight.Bold)
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .toggleable(value = alertsEnabled, enabled = alertsSupported || alertsEnabled, role = Role.Switch) { enable ->
-                    if (enable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    } else {
-                        onAlertsChange(enable)
-                    }
-                }
-                .padding(vertical = 12.dp)
-                .testTag("alerts_switch"),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Cảnh báo khi có tín hiệu", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                Caption(
-                    if (alertsSupported) "Tự quét khoảng 15 phút một lần, kể cả khi đóng app."
-                    else "Cần khung nến từ 15m trở lên."
-                )
-            }
-            Switch(checked = alertsEnabled, onCheckedChange = null, enabled = alertsSupported || alertsEnabled)
-        }
+        )
+        SwitchRow(
+            title = "Chỉ quét danh sách theo dõi",
+            caption = if (watchlist.isEmpty()) "Nhấn ngôi sao cạnh một cặp để thêm vào danh sách." else "${watchlist.size} cặp đang theo dõi",
+            checked = scanWatchlist,
+            onChange = onScanWatchlistChange,
+            tag = "scan_watchlist_switch",
+            enabled = watchlist.isNotEmpty() || scanWatchlist
+        )
 
         if (scan != null) {
             val signals = scan.rows.count { it.reading.state == SignalState.BUY }
@@ -105,8 +79,11 @@ fun ScannerPanel(
             )
             Caption("Chạm vào một cặp để backtest và tính khối lượng.")
             scan.rows.forEach { row ->
-                HorizontalDivider(modifier = Modifier.padding(top = 8.dp), color = BorderDark)
-                ScanRowItem(row) { onSelect(row.instId, scan.bar) }
+                HorizontalDivider(modifier = Modifier.padding(top = 8.dp), color = BorderColor)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ScanRowItem(row, Modifier.weight(1f)) { onSelect(row.instId, scan.bar) }
+                    WatchButton(row.instId, row.instId in watchlist) { onToggleWatch(row.instId) }
+                }
             }
             if (scan.failedPairs.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(10.dp))
@@ -117,9 +94,9 @@ fun ScannerPanel(
 }
 
 @Composable
-private fun ScanRowItem(row: ScanRow, onClick: () -> Unit) {
+private fun ScanRowItem(row: ScanRow, modifier: Modifier, onClick: () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(top = 10.dp, bottom = 2.dp),
+        modifier = modifier.clickable(onClick = onClick).padding(top = 10.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -134,7 +111,7 @@ private fun ScanRowItem(row: ScanRow, onClick: () -> Unit) {
         Column(horizontalAlignment = Alignment.End) {
             val (label, color) = when (row.reading.state) {
                 SignalState.BUY -> "Tín hiệu mua" to WinGreen
-                SignalState.OVERSOLD -> "Quá bán" to LimeAccent
+                SignalState.OVERSOLD -> "Quá bán" to Accent
                 SignalState.FILTERED -> "Bị lọc" to TextSecondary
                 SignalState.NONE -> "Chưa có" to TextSecondary
             }

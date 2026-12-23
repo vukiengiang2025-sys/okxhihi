@@ -1,7 +1,10 @@
 package com.example.okxkelly.ui.components
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -19,14 +22,15 @@ import androidx.compose.ui.unit.sp
 import com.example.okxkelly.data.model.SimMetrics
 import com.example.okxkelly.domain.EntryStrategy
 import com.example.okxkelly.domain.StrategyComparison
-import com.example.okxkelly.ui.theme.BorderDark
-import com.example.okxkelly.ui.theme.LimeAccent
+import com.example.okxkelly.ui.theme.Accent
+import com.example.okxkelly.ui.theme.BorderColor
 import com.example.okxkelly.ui.theme.LossRed
 import com.example.okxkelly.ui.theme.TextPrimary
 import com.example.okxkelly.ui.theme.TextSecondary
 import com.example.okxkelly.ui.theme.WinGreen
 
 /** Every strategy on the same candles, costs and TP/SL. Tapping a row switches to it. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StrategyComparisonCard(
     rows: List<StrategyComparison>,
@@ -35,23 +39,23 @@ fun StrategyComparisonCard(
     modifier: Modifier = Modifier
 ) {
     Panel(modifier) {
-        SectionTitle("SO SÁNH CHIẾN LƯỢC")
+        SectionTitle("So sánh chiến lược")
         Caption("Lãi trung bình mỗi lệnh sau phí, cùng dữ liệu và TP/SL. Chạm để đổi chiến lược.")
         rows.forEach { row ->
             val isSelected = row.strategy == selected
-            HorizontalDivider(modifier = Modifier.padding(top = 8.dp), color = BorderDark)
-            Row(
+            HorizontalDivider(modifier = Modifier.padding(top = 8.dp), color = BorderColor)
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(enabled = !isSelected, role = Role.Button) { onSelect(row.strategy) }
                     .padding(vertical = 10.dp)
                     .testTag("strategy_${row.strategy.name}"),
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.padding(end = 8.dp)) {
                     Text(
                         row.strategy.label,
-                        color = if (isSelected) LimeAccent else TextPrimary,
+                        color = if (isSelected) Accent else TextPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
                     )
