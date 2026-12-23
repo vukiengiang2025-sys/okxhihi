@@ -31,6 +31,9 @@ data class PaperSession(
     val strategy: EntryStrategy = EntryStrategy.RSI_REVERSAL,
     /** The session ends once this share of the starting capital is lost. */
     val maxLossRatio: Double? = null,
+    val exits: ExitRules = ExitRules(),
+    /** Free text from the user. */
+    val note: String = "",
     val capital: Double = startCapital,
     val lastCandleTime: Long? = null,
     val lastClose: Double? = null,
@@ -86,10 +89,13 @@ object PaperEngine {
                 } else {
                     null
                 }
-            val grossRatio = trade?.let { KellyStrategy.exitRatioOnCandle(it.entryPrice, candle, session.tpRatio, session.slRatio) }
-            current = current.copy(openTrade = trade, lastCandleTime = candle.timestamp, lastClose = candle.close)
-            if (trade != null && grossRatio != null) {
-                current = close(current, KellyStrategy.closeTrade(trade, grossRatio, session.costPerSide, candle.timestamp))
+            val step = trade?.let {
+                session.exits.advance(it, candle, (candle.timestamp - it.entryTime) / intervalMillis + 1, session.tpRatio, session.slRatio)
+            }
+            current = current.copy(openTrade = step?.trade, lastCandleTime = candle.timestamp, lastClose = candle.close)
+            val grossRatio = step?.grossRatio
+            if (step != null && grossRatio != null) {
+                current = close(current, KellyStrategy.closeTrade(step.trade, grossRatio, session.costPerSide, candle.timestamp))
                 if (!current.isRunning) break
             }
         }

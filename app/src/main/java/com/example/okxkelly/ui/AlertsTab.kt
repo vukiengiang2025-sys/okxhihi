@@ -36,7 +36,8 @@ fun AlertsTab(
     onPickPair: () -> Unit,
     onSignalAlertsChange: (Boolean) -> Unit,
     onWeeklyReportChange: (Boolean) -> Unit,
-    onAddPriceAlert: (instId: String, price: String) -> Unit,
+    onAddPriceAlert: (instId: String, price: String, repeats: Boolean) -> Unit,
+    onQuietNightsChange: (Boolean) -> Unit,
     onDeletePriceAlert: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -62,6 +63,13 @@ fun AlertsTab(
                     onChange = onWeeklyReportChange,
                     tag = "weekly_switch"
                 )
+                SwitchRow(
+                    title = "Yên lặng ban đêm",
+                    caption = "Từ 22:00 đến 7:00 thông báo vẫn đến nhưng không kêu, không rung",
+                    checked = config.quietNights,
+                    onChange = onQuietNightsChange,
+                    tag = "quiet_switch"
+                )
                 Caption("Android có thể gửi thông báo trễ khi máy tiết kiệm pin. Kết quả mô phỏng không bị ảnh hưởng.")
                 BatteryButton()
             }
@@ -72,7 +80,7 @@ fun AlertsTab(
                 currentPrice = state.pairs.firstOrNull { it.instId == priceAlertPair }?.last?.toDoubleOrNull(),
                 alerts = state.priceAlerts,
                 onPickPair = onPickPair,
-                onAdd = { onAddPriceAlert(priceAlertPair, it) },
+                onAdd = { price, repeats -> onAddPriceAlert(priceAlertPair, price, repeats) },
                 onDelete = onDeletePriceAlert
             )
         }

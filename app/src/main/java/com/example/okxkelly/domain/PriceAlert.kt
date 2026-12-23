@@ -3,7 +3,10 @@ package com.example.okxkelly.domain
 import com.example.okxkelly.data.model.Candle
 import kotlinx.serialization.Serializable
 
-/** Fires once when the price reaches [price] from the side it was on at creation. Pending while [triggeredAt] is null. */
+/**
+ * Fires when the price reaches [price] from the side it was on at creation. [triggeredAt] is the latest time it fired.
+ * A [repeats] alert fires again only after the price has moved [REARM_DISTANCE] back, so hovering at the level stays quiet.
+ */
 @Serializable
 data class PriceAlert(
     val id: Long,
@@ -11,9 +14,11 @@ data class PriceAlert(
     val price: Double,
     val above: Boolean,
     val checkedUntil: Long = id,
-    val triggeredAt: Long? = null
+    val triggeredAt: Long? = null,
+    val repeats: Boolean = false,
+    val armed: Boolean = true
 ) {
-    val isPending: Boolean get() = triggeredAt == null
+    val isPending: Boolean get() = triggeredAt == null || repeats
 
     /**
      * Looks at every candle since the last check, so a spike between two checks still counts.
@@ -22,8 +27,26 @@ data class PriceAlert(
     fun check(candles: List<Candle>, now: Long): PriceAlert {
         if (!isPending || candles.isEmpty()) return this
         val last = candles.last()
-        val reached = candles.any { it.timestamp >= checkedUntil && if (above) it.high >= price else it.low <= price } ||
-            if (above) last.close >= price else last.close <= price
-        return if (reached) copy(triggeredAt = now) else copy(checkedUntil = maxOf(checkedUntil, last.timestamp))
+        val prices = candles.filter { it.timestamp >= checkedUntil }.map { it.low to it.high } + (last.close to last.close)
+        var isArmed = armed
+        var fired = false
+        for ((low, high) in prices) {
+            if (isArmed && if (above) high >= price else low <= price) {
+                fired = true
+                isArmed = false
+            } else if (!isArmed && if (above) low <= price * (1.0 - REARM_DISTANCE) else high >= price * (1.0 + REARM_DISTANCE)) {
+                isArmed = true
+            }
+        }
+        return copy(
+            triggeredAt = if (fired) now else triggeredAt,
+            armed = isArmed,
+            // The forming candle keeps its high and low, so reading it again would fire twice for one move.
+            checkedUntil = maxOf(checkedUntil, if (fired) last.timestamp + 1 else last.timestamp)
+        )
+    }
+
+    companion object {
+        const val REARM_DISTANCE = 0.01
     }
 }

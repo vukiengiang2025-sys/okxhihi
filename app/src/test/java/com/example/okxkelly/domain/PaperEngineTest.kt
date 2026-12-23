@@ -45,9 +45,9 @@ class PaperEngineTest {
 
     @Test fun replayMatchesTheBacktest() {
         val candles = randomWalk(3_000)
-        for (filter in listOf(false, true)) {
-            val backtest = KellyStrategy.backtestDetailed(candles, 0.01, 0.01, interval, 0.001, filter)
-            val start = session(filter = filter, lastCandleTime = candles[KellyStrategy.MIN_ENTRY_INDEX - 1].timestamp)
+        for ((filter, exits) in listOf(false to ExitRules(), true to ExitRules(), false to ExitRules(true), false to ExitRules(true, 5))) {
+            val backtest = KellyStrategy.backtestDetailed(candles, 0.01, 0.01, interval, 0.001, filter, exits = exits)
+            val start = session(filter = filter, lastCandleTime = candles[KellyStrategy.MIN_ENTRY_INDEX - 1].timestamp).copy(exits = exits)
             val result = PaperEngine.advance(start, candles, interval)
             assertTrue(backtest.closedTrades.size > 5)
             assertEquals(backtest.closedTrades, result.trades.reversed())
@@ -63,7 +63,7 @@ class PaperEngineTest {
         val candles = randomWalk(3_000)
         fun run(filter: Boolean, step: () -> Int): PaperSession {
             var end = KellyStrategy.LIVE_CANDLE_LIMIT
-            var current = PaperEngine.advance(session(filter = filter), candles.take(end), interval)
+            var current = PaperEngine.advance(session(filter = filter).copy(exits = ExitRules(trailingStop = true, maxBars = 12)), candles.take(end), interval)
             while (end < candles.size) {
                 end = minOf(end + step(), candles.size)
                 // A live page holds 300 bars, so up to 90 of them are new.
@@ -175,6 +175,8 @@ class PaperEngineTest {
         val store = PaperSessionStore(File(folder.root, "paper.json"))
         assertTrue(store.start(session().copy(id = 5L)))
         assertEquals(1, store.restore(read.sessions))
+        store.annotate(run.id, "sau tin CPI")
+        assertEquals("sau tin CPI", store.sessions.value.last().note)
         assertEquals("a second restore changes nothing", 0, store.restore(read.sessions))
         assertEquals(listOf(5L, run.id), store.sessions.value.map { it.id })
     }

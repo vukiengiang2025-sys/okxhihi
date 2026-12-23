@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.core.content.edit
 import com.example.okxkelly.data.api.OkxIntervals
 import com.example.okxkelly.domain.EntryStrategy
+import com.example.okxkelly.domain.ExitRules
 import com.example.okxkelly.domain.KellyStrategy
 import kotlinx.serialization.Serializable
 
@@ -20,6 +21,7 @@ enum class RiskPreset(val label: String, val tpPercent: String, val slPercent: S
 
 val HISTORY_LIMIT_OPTIONS = listOf(100, 300, 1_000, 5_000, 10_000)
 val KELLY_OPTIONS = listOf(0.25, 0.5, 1.0)
+val MAX_HOLD_OPTIONS = listOf(0, 10, 20, 50, 100, 200)
 val MAX_LOSS_OPTIONS = listOf(0, 5, 10, 20, 30)
 
 /** Validated numbers behind the text fields. Ratios, not percentages. */
@@ -43,6 +45,11 @@ data class StrategyConfig(
     val maxTrades: Int = 5,
     /** Percent of the starting capital a paper session may lose before it stops. 0 never stops it. */
     val maxLossPercent: Int = 0,
+    val trailingStop: Boolean = false,
+    /** Candles a trade may stay open. 0 waits for TP or SL. */
+    val maxHoldBars: Int = 0,
+    /** Notifications make no sound between 22:00 and 7:00. */
+    val quietNights: Boolean = false,
     val alertsEnabled: Boolean = false,
     val weeklyReport: Boolean = false,
     val watchlist: Set<String> = emptySet(),
@@ -52,6 +59,8 @@ data class StrategyConfig(
     val onboarded: Boolean = false
 ) {
     val slippageRatio: Double? get() = slippagePercent.ratioIn(0.0, 100.0)
+
+    val exits: ExitRules get() = ExitRules(trailingStop, maxHoldBars.takeIf { it > 0 })
 
     /** Null when a field is empty or out of range. */
     val inputs: StrategyInputs?
@@ -79,7 +88,7 @@ data class StrategyConfig(
 
     fun givesSameBacktestAs(other: StrategyConfig) = needsSameCandlesAs(other) && strategy == other.strategy &&
         tpPercent == other.tpPercent && slPercent == other.slPercent && feePercent == other.feePercent &&
-        slippagePercent == other.slippagePercent && regimeFilter == other.regimeFilter
+        slippagePercent == other.slippagePercent && regimeFilter == other.regimeFilter && exits == other.exits
 }
 
 /** Accepts a decimal comma, which Vietnamese keyboards produce. */
@@ -107,6 +116,9 @@ class StrategyConfigStore(context: Context) {
             simMode = enum("simMode", default.simMode),
             maxTrades = prefs.getInt("maxTrades", default.maxTrades),
             maxLossPercent = prefs.getInt("maxLossPercent", 0).takeIf { it in MAX_LOSS_OPTIONS } ?: 0,
+            trailingStop = prefs.getBoolean("trailingStop", default.trailingStop),
+            maxHoldBars = prefs.getInt("maxHoldBars", 0).takeIf { it in MAX_HOLD_OPTIONS } ?: 0,
+            quietNights = prefs.getBoolean("quietNights", default.quietNights),
             alertsEnabled = prefs.getBoolean("alertsEnabled", default.alertsEnabled),
             weeklyReport = prefs.getBoolean("weeklyReport", default.weeklyReport),
             // The returned set must not be modified, and a later edit would otherwise share it.
@@ -133,6 +145,9 @@ class StrategyConfigStore(context: Context) {
         putString("simMode", config.simMode.name)
         putInt("maxTrades", config.maxTrades)
         putInt("maxLossPercent", config.maxLossPercent)
+        putBoolean("trailingStop", config.trailingStop)
+        putInt("maxHoldBars", config.maxHoldBars)
+        putBoolean("quietNights", config.quietNights)
         putBoolean("alertsEnabled", config.alertsEnabled)
         putBoolean("weeklyReport", config.weeklyReport)
         putStringSet("watchlist", config.watchlist)

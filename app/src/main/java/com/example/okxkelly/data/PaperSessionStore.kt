@@ -43,6 +43,13 @@ class PaperSessionStore(file: File) {
         return before to after
     }
 
+    /** Unlike [update], this also works on ended sessions, because a note changes no result. */
+    @Synchronized
+    fun annotate(id: Long, note: String) {
+        val annotated = _sessions.value.map { if (it.id == id) it.copy(note = note) else it }
+        if (annotated != _sessions.value) write(annotated)
+    }
+
     /** Removes an ended session. Running sessions must be stopped first. */
     @Synchronized
     fun delete(id: Long) {

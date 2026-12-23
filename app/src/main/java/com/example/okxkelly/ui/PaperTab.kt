@@ -13,8 +13,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,12 +64,14 @@ fun PaperTab(
     onDelete: (Long) -> Unit,
     onShareCsv: (PaperSession) -> Unit,
     onShareImage: (PaperSession, Bitmap) -> Unit,
+    onSaveNote: (Long, String) -> Unit,
     onReuse: (PaperSession) -> Unit,
     onAnalyze: (PaperSession) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val session = state.selectedSession
     var confirming by rememberSaveable { mutableStateOf(false) }
+    var editingNote by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val picture = rememberGraphicsLayer()
 
@@ -112,7 +117,14 @@ fun PaperTab(
             }
         }
         item(key = "reuse") {
-            SecondaryButton("Dùng lại thông số này", onClick = { onReuse(session) }, modifier = Modifier.fillMaxWidth().testTag("reuse_button"))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryButton("Dùng lại thông số", onClick = { onReuse(session) }, modifier = Modifier.weight(1f).testTag("reuse_button"))
+                SecondaryButton(
+                    if (session.note.isEmpty()) "Thêm ghi chú" else "Sửa ghi chú",
+                    onClick = { editingNote = true },
+                    modifier = Modifier.weight(1f).testTag("note_button")
+                )
+            }
         }
         item(key = "log_title") {
             SectionTitle("Nhật ký lệnh")
@@ -129,6 +141,9 @@ fun PaperTab(
         }
     }
 
+    if (editingNote && session != null) {
+        NoteDialog(session.note, onSave = { onSaveNote(session.id, it) }, onDismiss = { editingNote = false })
+    }
     if (confirming && session != null) {
         ConfirmDialog(
             title = if (session.isRunning) "Dừng phiên?" else "Xóa phiên?",
@@ -180,6 +195,25 @@ private fun SessionList(sessions: List<PaperSession>, selectedId: Long?, onSelec
             }
         }
     }
+}
+
+@Composable
+private fun NoteDialog(note: String, onSave: (String) -> Unit, onDismiss: () -> Unit) {
+    var text by rememberSaveable { mutableStateOf(note) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Ghi chú phiên") },
+        text = { OutlinedTextField(value = text, onValueChange = { text = it }, modifier = Modifier.fillMaxWidth(), maxLines = 6) },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onSave(text)
+                    onDismiss()
+                }
+            ) { Text("Lưu") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy") } }
+    )
 }
 
 @Composable

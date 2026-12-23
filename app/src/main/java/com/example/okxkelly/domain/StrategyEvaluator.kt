@@ -37,7 +37,8 @@ object StrategyEvaluator {
         expectedIntervalMillis: Long,
         costPerSide: Double,
         regimeFilter: Boolean,
-        strategy: EntryStrategy = EntryStrategy.RSI_REVERSAL
+        strategy: EntryStrategy = EntryStrategy.RSI_REVERSAL,
+        exits: ExitRules = ExitRules()
     ): StrategyEvaluation {
         val bars = KellyStrategy.normalizeCandles(candles.filter { it.confirm })
         require(bars.size >= 2) { "Not enough candles to split into training and validation" }
@@ -45,7 +46,7 @@ object StrategyEvaluator {
         val splitTime = firstValidationBar.timestamp
 
         fun run(filter: Boolean) =
-            KellyStrategy.backtestDetailed(bars, tpPercent, slPercent, expectedIntervalMillis, costPerSide, filter, strategy)
+            KellyStrategy.backtestDetailed(bars, tpPercent, slPercent, expectedIntervalMillis, costPerSide, filter, strategy, exits)
         fun metrics(trades: List<Trade>) = KellyStrategy.computeMetrics(trades, tpPercent, slPercent, costPerSide)
         fun validationTradesOf(result: BacktestResult) = result.closedTrades.filter { it.entryTime >= splitTime }
 
@@ -74,9 +75,10 @@ object StrategyEvaluator {
         slPercent: Double,
         expectedIntervalMillis: Long,
         costPerSide: Double,
-        regimeFilter: Boolean
+        regimeFilter: Boolean,
+        exits: ExitRules = ExitRules()
     ): List<StrategyComparison> = EntryStrategy.entries.map { strategy ->
-        val result = evaluate(candles, tpPercent, slPercent, expectedIntervalMillis, costPerSide, regimeFilter, strategy)
+        val result = evaluate(candles, tpPercent, slPercent, expectedIntervalMillis, costPerSide, regimeFilter, strategy, exits)
         StrategyComparison(strategy, result.training, result.validation)
     }
 }

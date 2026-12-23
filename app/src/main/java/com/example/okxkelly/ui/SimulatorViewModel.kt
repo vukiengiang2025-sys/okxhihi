@@ -75,6 +75,7 @@ private const val PRICE_POLL_MS = 60_000L
 private const val CHECKED_PAIRS = 8
 private const val CHECK_CANDLES = 1_000
 private const val CHECK_PAUSE_MS = 150L
+private const val MAX_NOTE_LENGTH = 2_000
 private const val MAX_BACKUP_BYTES = 20_000_000
 
 /** Everything computed from one set of candles and settings, so the parts can never disagree. */
@@ -331,7 +332,9 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
         researchJob = viewModelScope.launch {
             try {
                 val rows = withContext(Dispatchers.Default) {
-                    ExitGrid.run(state.candles, interval, inputs.costPerSide, state.config.regimeFilter, state.config.strategy) { ensureActive() }
+                    ExitGrid.run(state.candles, interval, inputs.costPerSide, state.config.regimeFilter, state.config.strategy, state.config.exits) {
+                        ensureActive()
+                    }
                 }
                 _uiState.update { it.copy(exitGrid = rows, isTryingExits = false) }
             } catch (e: CancellationException) {
@@ -366,7 +369,7 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
                         if (candles.size < MIN_BACKTEST_CANDLES) error("quá ít nến")
                         withContext(Dispatchers.Default) {
                             val trades = KellyStrategy.backtestDetailed(
-                                candles, inputs.tpRatio, inputs.slRatio, interval, inputs.costPerSide, config.regimeFilter, config.strategy
+                                candles, inputs.tpRatio, inputs.slRatio, interval, inputs.costPerSide, config.regimeFilter, config.strategy, config.exits
                             ).closedTrades
                             PairCheckRow(instId, KellyStrategy.computeMetrics(trades, inputs.tpRatio, inputs.slRatio, inputs.costPerSide))
                         }
@@ -474,6 +477,7 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
             backtestWinRate = training.winRate,
             backtestExpectancy = training.expectancy,
             strategy = state.config.strategy,
+            exits = state.config.exits,
             maxLossRatio = state.config.maxLossPercent.takeIf { it > 0 }?.div(100.0)
         )
         changeStores {
@@ -493,10 +497,16 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
         updateConfig {
             it.copy(
                 instId = session.instId, bar = session.bar, strategy = session.strategy, regimeFilter = session.regimeFilter,
+                trailingStop = session.exits.trailingStop, maxHoldBars = session.exits.maxBars ?: 0,
                 tpPercent = session.tpRatio.asPercentText(), slPercent = session.slRatio.asPercentText()
             )
         }
         if (_uiState.value.candles.isEmpty()) runBacktest()
+    }
+
+    fun saveNote(id: Long, note: String) = changeStores {
+        stores.paper.annotate(id, note.trim().take(MAX_NOTE_LENGTH))
+        "Đã lưu ghi chú."
     }
 
     fun stopSession(id: Long) = changeStores {
@@ -603,13 +613,13 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
         BackgroundMonitor.sync(getApplication())
     }
 
-    fun addPriceAlert(instId: String, priceText: String) {
+    fun addPriceAlert(instId: String, priceText: String, repeats: Boolean) {
         val target = priceText.number()?.takeIf { it > 0.0 } ?: return notify("Mức giá không hợp lệ.")
         val now = _uiState.value.pairs.firstOrNull { it.instId == instId }?.last?.toDoubleOrNull()
             ?: return notify("Chưa có giá hiện tại của $instId, hãy thử lại.")
         if (target == now) return notify("Mức giá đang bằng giá hiện tại.")
         changeStores {
-            val added = stores.priceAlerts.add(PriceAlert(System.currentTimeMillis(), instId, target, above = target > now))
+            val added = stores.priceAlerts.add(PriceAlert(System.currentTimeMillis(), instId, target, above = target > now, repeats = repeats))
             when {
                 !added -> "Tối đa ${PriceAlertStore.MAX_ALERTS} cảnh báo giá, hãy xóa bớt."
                 AppNotifications.canNotify(getApplication()) -> "Đã đặt cảnh báo giá $instId."
@@ -655,7 +665,7 @@ internal fun backtestView(candles: List<Candle>, config: StrategyConfig): Backte
     val inputs = config.inputs ?: error("Thông số không hợp lệ")
     val interval = OkxIntervals.intervalMillis(config.bar) ?: error("Khung nến không hợp lệ")
     val evaluation = StrategyEvaluator.evaluate(
-        candles, inputs.tpRatio, inputs.slRatio, interval, inputs.costPerSide, config.regimeFilter, config.strategy
+        candles, inputs.tpRatio, inputs.slRatio, interval, inputs.costPerSide, config.regimeFilter, config.strategy, config.exits
     )
     val training = evaluation.training
     val lossRatio = training.averageLossRatio
@@ -664,7 +674,7 @@ internal fun backtestView(candles: List<Candle>, config: StrategyConfig): Backte
     val report = if (risk > 0.0) PerformanceReport.of(evaluation.validationTrades, risk, lossRatio) else null
     return BacktestView(
         evaluation = evaluation,
-        comparison = StrategyEvaluator.compare(candles, inputs.tpRatio, inputs.slRatio, interval, inputs.costPerSide, config.regimeFilter),
+        comparison = StrategyEvaluator.compare(candles, inputs.tpRatio, inputs.slRatio, interval, inputs.costPerSide, config.regimeFilter, config.exits),
         monteCarlo = if (risk > 0.0) MonteCarlo.simulate(evaluation.closedTrades, risk, lossRatio) else null,
         report = report,
         verdict = Verdict.of(evaluation, report?.totalReturn),

@@ -1,5 +1,6 @@
 package com.example.okxkelly.domain
 
+import com.example.okxkelly.alerts.AppNotifications
 import com.example.okxkelly.data.PriceAlertStore
 import com.example.okxkelly.data.RiskPreset
 import com.example.okxkelly.data.StrategyConfig
@@ -49,6 +50,25 @@ class PriceAlertTest {
         assertTrue(fall.check(listOf(candle(11, 90.1, 95.0)), 5L).isPending)
         assertFalse(fall.check(listOf(candle(11, 90.0, 95.0)), 5L).isPending)
         assertTrue(fall.check(emptyList(), 5L).isPending)
+    }
+
+    @Test fun repeatingAlertWaitsUntilThePriceHasLeft() {
+        var alert = rise.copy(repeats = true).check(listOf(candle(11, 105.0, 111.0, close = 110.5)), 1L)
+        assertEquals(1L, alert.triggeredAt)
+        assertTrue(alert.isPending)
+        alert = alert.check(listOf(candle(12, 109.5, 111.0)), 2L)
+        assertEquals("hovering at the level stays quiet", 1L, alert.triggeredAt)
+        alert = alert.check(listOf(candle(13, 108.0, 109.0), candle(14, 109.0, 110.5)), 3L)
+        assertEquals(3L, alert.triggeredAt)
+
+        // One spike inside a candle that is still forming must not be reported again by the next check.
+        val forming = candle(20, 105.0, 111.0, close = 105.0, confirm = false)
+        val once = rise.copy(repeats = true).check(listOf(forming), 4L)
+        assertEquals(4L, once.check(listOf(forming), 5L).triggeredAt)
+    }
+
+    @Test fun nightIsFrom22To7() {
+        assertEquals(listOf(0, 1, 2, 3, 4, 5, 6, 22, 23), (0..23).filter(AppNotifications::isNight))
     }
 
     @Test fun storeReportsATriggerOnce() {

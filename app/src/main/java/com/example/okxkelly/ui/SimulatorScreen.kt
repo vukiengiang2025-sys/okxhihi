@@ -162,6 +162,7 @@ fun SimulatorScreen(viewModel: SimulatorViewModel, state: SimulatorUiState, link
                 onDelete = viewModel::deleteSession,
                 onShareCsv = viewModel::shareCsv,
                 onShareImage = viewModel::shareImage,
+                onSaveNote = viewModel::saveNote,
                 onReuse = { session ->
                     viewModel.reuseSettings(session)
                     tab = AppTab.ANALYSIS
@@ -175,7 +176,8 @@ fun SimulatorScreen(viewModel: SimulatorViewModel, state: SimulatorUiState, link
                 onPickPair = { pickingPairFor = PairTarget.PRICE_ALERT },
                 onSignalAlertsChange = { on -> if (on) askToNotify { viewModel.setAlertsEnabled(true) } else viewModel.setAlertsEnabled(false) },
                 onWeeklyReportChange = { on -> if (on) askToNotify { viewModel.setWeeklyReport(true) } else viewModel.setWeeklyReport(false) },
-                onAddPriceAlert = { instId, price -> askToNotify { viewModel.addPriceAlert(instId, price) } },
+                onAddPriceAlert = { instId, price, repeats -> askToNotify { viewModel.addPriceAlert(instId, price, repeats) } },
+                onQuietNightsChange = { on -> viewModel.updateConfig { it.copy(quietNights = on) } },
                 onDeletePriceAlert = viewModel::deletePriceAlert,
                 modifier = content
             )

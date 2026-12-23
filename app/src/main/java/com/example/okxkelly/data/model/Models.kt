@@ -23,7 +23,9 @@ data class Trade(
     val entryTime: Long,
     val exitTime: Long? = null,
     val profitRatio: Double? = null,
-    val won: Boolean? = null
+    val won: Boolean? = null,
+    /** Highest price since entry. Only kept for trailing stops. */
+    val peakPrice: Double? = null
 )
 
 data class SimMetrics(

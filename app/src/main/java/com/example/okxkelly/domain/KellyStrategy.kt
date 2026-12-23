@@ -144,7 +144,8 @@ object KellyStrategy {
         expectedIntervalMillis: Long? = null,
         costPerSide: Double = 0.0,
         regimeFilter: Boolean = false,
-        strategy: EntryStrategy = EntryStrategy.RSI_REVERSAL
+        strategy: EntryStrategy = EntryStrategy.RSI_REVERSAL,
+        exits: ExitRules = ExitRules()
     ): BacktestResult {
         require(tpPercent.isFinite() && tpPercent in 0.0001..0.5) { "Take profit must be between 0.01% and 50%" }
         require(slPercent.isFinite() && slPercent in 0.0001..0.5) { "Stop loss must be between 0.01% and 50%" }
@@ -158,17 +159,21 @@ object KellyStrategy {
         val triggers = strategy.triggers(bars)
         val closedTrades = mutableListOf<Trade>()
         var openTrade: Trade? = null
+        var entryIndex = 0
 
         for (index in MIN_ENTRY_INDEX until bars.size) {
             val candle = bars[index]
             // The previous bar's close is the latest information available at this bar's open.
             if (openTrade == null && isEntrySignal(strategy, bars, triggers, index - 1, regimeFilter)) {
                 openTrade = Trade(type = "BUY", entryPrice = candle.open, entryTime = candle.timestamp)
+                entryIndex = index
             }
 
             val activeTrade = openTrade ?: continue
-            val grossRatio = exitRatioOnCandle(activeTrade.entryPrice, candle, tpPercent, slPercent) ?: continue
-            closedTrades += closeTrade(activeTrade, grossRatio, costPerSide, candle.timestamp)
+            val step = exits.advance(activeTrade, candle, index - entryIndex + 1L, tpPercent, slPercent)
+            openTrade = step.trade
+            val grossRatio = step.grossRatio ?: continue
+            closedTrades += closeTrade(step.trade, grossRatio, costPerSide, candle.timestamp)
             openTrade = null
         }
         return BacktestResult(computeMetrics(closedTrades, tpPercent, slPercent, costPerSide), closedTrades, openTrade)

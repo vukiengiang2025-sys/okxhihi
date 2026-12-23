@@ -12,7 +12,9 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.okxkelly.MainActivity
 import com.example.okxkelly.R
+import com.example.okxkelly.data.AppStores
 import com.example.okxkelly.ui.AppLink
+import java.time.LocalTime
 
 enum class AlertChannel(val id: String, val label: String) {
     SIGNALS("signals", "Tín hiệu mua"),
@@ -46,9 +48,12 @@ object AppNotifications {
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(openApp(context, link))
             .setAutoCancel(true)
+            .setSilent(AppStores.get(context).config.load().quietNights && isNight(LocalTime.now().hour))
             .build()
         NotificationManagerCompat.from(context).notify(channel.id, key.hashCode(), notification)
     }
+
+    internal fun isNight(hour: Int) = hour >= 22 || hour < 7
 
     fun openApp(context: Context, link: AppLink): PendingIntent = PendingIntent.getActivity(
         context,

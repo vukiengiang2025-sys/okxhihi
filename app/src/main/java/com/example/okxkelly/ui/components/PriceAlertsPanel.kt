@@ -43,15 +43,16 @@ fun PriceAlertsPanel(
     currentPrice: Double?,
     alerts: List<PriceAlert>,
     onPickPair: () -> Unit,
-    onAdd: (String) -> Unit,
+    onAdd: (price: String, repeats: Boolean) -> Unit,
     onDelete: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var target by rememberSaveable(instId) { mutableStateOf("") }
+    var repeats by rememberSaveable { mutableStateOf(false) }
     val timeFormat = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
     Panel(modifier) {
         SectionTitle("Cảnh báo theo mức giá")
-        Caption("Kiểm tra mỗi phút khi mở app, khoảng 15 phút một lần khi đóng app. Mỗi cảnh báo chỉ báo một lần.")
+        Caption("Kiểm tra mỗi phút khi mở app, khoảng 15 phút một lần khi đóng app.")
         Spacer(modifier = Modifier.height(8.dp))
         PickerButton("Cặp", instId + (currentPrice?.let { " · ${price(it)}" } ?: ""), onPickPair)
         Spacer(modifier = Modifier.height(4.dp))
@@ -63,11 +64,17 @@ fun PriceAlertsPanel(
             }
         }
         NumberField("Báo khi giá chạm", target, { target = it }, "alert_price", Modifier.fillMaxWidth())
-        Spacer(modifier = Modifier.height(8.dp))
+        SwitchRow(
+            title = "Báo lại",
+            caption = if (repeats) "Báo mỗi lần giá chạm, sau khi đã rời mức đó ít nhất 1%" else "Chỉ báo một lần",
+            checked = repeats,
+            onChange = { repeats = it },
+            tag = "repeat_switch"
+        )
         PrimaryButton(
             "Thêm cảnh báo",
             onClick = {
-                onAdd(target)
+                onAdd(target, repeats)
                 target = ""
             },
             enabled = target.isNotBlank() && currentPrice != null,
@@ -85,7 +92,11 @@ fun PriceAlertsPanel(
                     )
                     val triggered = alert.triggeredAt
                     Text(
-                        if (triggered == null) "Đang chờ" else "Đã chạm, phát hiện lúc ${timeFormat.format(Date(triggered))}",
+                        when {
+                            triggered == null -> if (alert.repeats) "Đang chờ, có báo lại" else "Đang chờ"
+                            alert.repeats -> "Báo lần cuối ${timeFormat.format(Date(triggered))}, vẫn theo dõi"
+                            else -> "Đã chạm, phát hiện lúc ${timeFormat.format(Date(triggered))}"
+                        },
                         color = if (triggered == null) TextSecondary else WinGreen,
                         fontSize = 13.sp
                     )

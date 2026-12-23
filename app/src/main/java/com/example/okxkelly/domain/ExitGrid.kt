@@ -21,11 +21,12 @@ object ExitGrid {
         costPerSide: Double,
         regimeFilter: Boolean,
         strategy: EntryStrategy,
+        exits: ExitRules = ExitRules(),
         onRow: () -> Unit = {}
     ): List<ExitGridRow> = TAKE_PROFITS.flatMap { tp -> STOP_LOSSES.map { sl -> tp to sl } }
         .map { (tp, sl) ->
             onRow()
-            val result = StrategyEvaluator.evaluate(candles, tp, sl, intervalMillis, costPerSide, regimeFilter, strategy)
+            val result = StrategyEvaluator.evaluate(candles, tp, sl, intervalMillis, costPerSide, regimeFilter, strategy, exits)
             ExitGridRow(tp, sl, result.training, result.validation)
         }
         .filter { it.training.totalTrades >= MIN_TRAINING_TRADES }

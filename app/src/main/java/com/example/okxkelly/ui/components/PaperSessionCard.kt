@@ -2,6 +2,7 @@ package com.example.okxkelly.ui.components
 
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -47,6 +48,8 @@ fun PaperSessionCard(session: PaperSession, modifier: Modifier = Modifier) {
         StatRow("TP / SL", "${percent(session.tpRatio, 2)} / ${percent(session.slRatio, 2)}")
         StatRow("Vốn dùng mỗi lệnh", percent(session.positionShare), term = Term.POSITION_SHARE)
         StatRow("Lọc theo regime", if (session.regimeFilter) "Bật" else "Tắt", term = Term.REGIME)
+        if (session.exits.trailingStop) StatRow("Trailing stop", "Bật")
+        session.exits.maxBars?.let { StatRow("Thoát lệnh sau", "$it nến") }
         session.maxLossRatio?.let { StatRow("Tự dừng khi lỗ", percent(it, 0)) }
         StatRow("Lệnh đã đóng", session.closedCount.toString() + (session.tradeLimit?.let { "/$it" } ?: ""))
         StatRow("Thắng (backtest)", "${session.winRate?.let { percent(it) } ?: "--"} (${percent(session.backtestWinRate)})")
@@ -58,12 +61,14 @@ fun PaperSessionCard(session: PaperSession, modifier: Modifier = Modifier) {
         )
         session.openTrade?.let { trade ->
             StatRow(if (session.isRunning) "Lệnh đang mở" else "Lệnh chưa đóng khi dừng", price(trade.entryPrice))
-            StatRow("TP / SL của lệnh", "${price(trade.entryPrice * (1.0 + session.tpRatio))} / ${price(trade.entryPrice * (1.0 - session.slRatio))}")
+            val stop = (trade.peakPrice ?: trade.entryPrice) * (1.0 - session.slRatio)
+            StatRow("TP / SL của lệnh", "${price(trade.entryPrice * (1.0 + session.tpRatio))} / ${price(stop)}")
             session.openNetRatio?.let { StatRow("Tạm tính sau phí", signedPercent(it, 2), if (it > 0.0) WinGreen else LossRed) }
         }
         if (session.closedCount < Verdict.MIN_TRADES) {
             Spacer(modifier = Modifier.height(8.dp))
             Caption("Dưới ${Verdict.MIN_TRADES} lệnh thì chưa đủ để kết luận chiến lược có lợi thế hay không.")
         }
+        if (session.note.isNotEmpty()) Caption("Ghi chú: ${session.note}", Modifier.padding(top = 8.dp))
     }
 }

@@ -27,13 +27,13 @@ class PriceAlertStore(file: File) {
     @Synchronized
     fun delete(id: Long) = write(_alerts.value.filterNot { it.id == id })
 
-    /** Applies [transform] to a pending alert. Returns the result only when this call triggered it. */
+    /** Applies [transform] to a pending alert. Returns the result only when this call made it fire. */
     @Synchronized
     fun update(id: Long, transform: (PriceAlert) -> PriceAlert): PriceAlert? {
         val before = _alerts.value.firstOrNull { it.id == id && it.isPending } ?: return null
         val after = transform(before)
         if (after != before) write(_alerts.value.map { if (it.id == id) after else it })
-        return after.takeUnless { it.isPending }
+        return after.takeIf { it.triggeredAt != before.triggeredAt }
     }
 
     private fun write(alerts: List<PriceAlert>) {

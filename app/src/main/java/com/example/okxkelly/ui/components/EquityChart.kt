@@ -45,7 +45,8 @@ fun EquityChart(
     history: List<Double>,
     currentCapital: Double,
     startCapital: Double,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    title: String = "Vốn mô phỏng"
 ) {
     Box(
         modifier = modifier
@@ -61,7 +62,7 @@ fun EquityChart(
             ) {
                 Column {
                     Text(
-                        text = "Vốn mô phỏng",
+                        text = title,
                         color = TextSecondary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold

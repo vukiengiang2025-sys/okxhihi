@@ -10,19 +10,20 @@ App có bốn tab. Chế độ cơ bản chỉ hiện những gì cần để qu
   - Kết luận một dòng: đáng chạy mô phỏng, chưa đủ dữ liệu, hoặc nên tránh, kèm lý do.
   - Biểu đồ nến đánh dấu điểm vào, điểm ra, vùng TP và SL của từng lệnh, kèm đường chỉ báo của chiến lược.
   - Bảng so sánh cả bốn chiến lược trên cùng dữ liệu, phí và TP/SL.
+  - Tùy chọn trailing stop và thoát lệnh sau một số nến; máy tính Kelly riêng; biểu đồ vốn của phần kiểm chứng.
   - Thử cùng thông số trên 8 cặp khác, và thử 25 cặp TP/SL xếp hạng theo 70% dữ liệu đầu.
   - Kế hoạch lệnh: giá vào, TP, SL, số tiền, khối lượng (có nút sao chép), spread, độ lệch orderbook, funding và trượt giá ước tính.
   - Kiểm chứng: 70% đầu dùng để tính Kelly, 30% sau chỉ để kiểm tra; so với mua và giữ; Monte Carlo 1.000 kịch bản.
 - **Quét:** đọc 15 cặp USDT giao dịch nhiều nhất hoặc danh sách theo dõi của bạn, xếp cặp có tín hiệu lên đầu.
-- **Mô phỏng:** chạy tối đa 10 phiên cùng lúc, tiếp tục cả khi đóng app, giữ lại 50 phiên đã dừng. Tham số được chốt lúc bắt đầu và dùng lại được cho lần sau; có thể tự dừng khi lỗ 5% đến 30%. Xuất CSV hoặc chia sẻ ảnh kết quả. Gemini có thể nhận xét phiên nếu bạn nhập key cá nhân.
-- **Cảnh báo:** tín hiệu mua (khung từ 15m), mức giá, và báo cáo tuần. Chạm thông báo để mở đúng cặp hoặc phiên.
+- **Mô phỏng:** chạy tối đa 10 phiên cùng lúc, tiếp tục cả khi đóng app, giữ lại 50 phiên đã dừng. Tham số được chốt lúc bắt đầu và dùng lại được cho lần sau; có thể tự dừng khi lỗ 5% đến 30%. Ghi chú cho từng phiên. Xuất CSV hoặc chia sẻ ảnh kết quả. Gemini có thể nhận xét phiên nếu bạn nhập key cá nhân.
+- **Cảnh báo:** tín hiệu mua (khung từ 15m), mức giá (một lần hoặc báo lại), và báo cáo tuần. Có thể tắt tiếng từ 22:00 đến 7:00. Chạm thông báo để mở đúng cặp hoặc phiên.
 - **Sao lưu** thông số, phiên và cảnh báo giá ra file JSON để chuyển máy (không gồm Gemini key).
 - **Widget** màn hình chính, lối tắt khi giữ icon, giao diện sáng/tối, và giải thích thuật ngữ khi chạm vào nhãn có ⓘ.
 
 ## Quy ước tính toán
 
 - Bốn chiến lược: RSI 14 (Wilder) cắt lên 30; giá cắt lên lại dải Bollinger dưới; EMA 12 cắt lên EMA 26; giá đóng cửa vượt đỉnh 20 nến trước. Tín hiệu chỉ biết sau khi nến đóng; lệnh khớp ở giá mở cửa nến kế tiếp.
-- TP/SL kiểm tra theo OHLC. Nếu cả hai cùng bị chạm trong một nến, giả định SL xảy ra trước.
+- TP/SL kiểm tra theo OHLC. Nếu cả hai cùng bị chạm trong một nến, giả định SL xảy ra trước. Trailing stop chỉ dựa trên đỉnh của các nến trước, không dùng đỉnh của chính nến đang xét.
 - Kelly nhân với `n / (n + 20)`, với `n` là số lệnh, để mẫu nhỏ không tạo ra mức cược lớn.
 - Vị thế không vượt quá 100% vốn vì spot không vay.
 - Regime dùng Efficiency Ratio 50 nến (xu hướng khi trên 0,3) và độ biến động 50 nến so với 200 nến (mạnh khi trên 1,25 lần). Bộ lọc chỉ cho RSI và Bollinger vào lệnh khi đi ngang, chỉ cho EMA và phá đỉnh vào lệnh khi có xu hướng, và mặc định tắt.

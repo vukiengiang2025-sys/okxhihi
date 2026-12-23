@@ -20,6 +20,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.okxkelly.data.HISTORY_LIMIT_OPTIONS
 import com.example.okxkelly.data.KELLY_OPTIONS
+import com.example.okxkelly.data.MAX_HOLD_OPTIONS
 import com.example.okxkelly.data.MAX_LOSS_OPTIONS
 import com.example.okxkelly.data.RiskPreset
 import com.example.okxkelly.data.SimMode
@@ -31,8 +32,10 @@ import com.example.okxkelly.domain.ExitGridRow
 import com.example.okxkelly.ui.components.CandleChartCard
 import com.example.okxkelly.ui.components.Caption
 import com.example.okxkelly.ui.components.DropdownField
+import com.example.okxkelly.ui.components.EquityChart
 import com.example.okxkelly.ui.components.EvaluationCard
 import com.example.okxkelly.ui.components.ExitGridCard
+import com.example.okxkelly.ui.components.KellyCalculatorCard
 import com.example.okxkelly.ui.components.MetricsCard
 import com.example.okxkelly.ui.components.NumberField
 import com.example.okxkelly.ui.components.PairCheckCard
@@ -116,10 +119,20 @@ fun AnalysisTab(
         }
         if (backtest != null) item(key = "pair_check") { PairCheckCard(state.pairCheck, state.pairCheckProgress, onCheckPairs) }
         if (backtest != null && config.advanced) {
+            backtest.report?.takeIf { it.trades > 0 }?.let { report ->
+                item(key = "equity") {
+                    val capital = config.inputs?.capital ?: 1.0
+                    EquityChart(
+                        report.curve.map { it * capital }, report.curve.last() * capital, capital, Modifier.height(260.dp),
+                        title = "Vốn qua 30% sau của backtest"
+                    )
+                }
+            }
             item(key = "exit_grid") { ExitGridCard(state.exitGrid, state.isTryingExits, onTryExits, onUseExits) }
             item(key = "evaluation") {
                 EvaluationCard(backtest.evaluation, backtest.monteCarlo, backtest.report, backtest.impliedLeverage)
             }
+            item(key = "calculator") { KellyCalculatorCard() }
         }
     }
 }
@@ -240,6 +253,20 @@ private fun AdvancedSettings(config: StrategyConfig, onChange: ((StrategyConfig)
             )
         }
     }
+    SwitchRow(
+        title = "Trailing stop",
+        caption = "SL dời lên theo đỉnh giá kể từ khi vào lệnh, luôn cách đỉnh đúng mức SL",
+        checked = config.trailingStop,
+        onChange = { on -> onChange { it.copy(trailingStop = on) } },
+        tag = "trailing_switch"
+    )
+    DropdownField(
+        label = "Thoát lệnh sau",
+        selected = config.maxHoldBars,
+        options = MAX_HOLD_OPTIONS.map { it to if (it == 0) "Chỉ khi chạm TP hoặc SL" else "$it nến" },
+        onSelect = { bars -> onChange { it.copy(maxHoldBars = bars) } },
+        modifier = Modifier.testTag("max_hold_dropdown")
+    )
     Spacer(modifier = Modifier.height(10.dp))
     DropdownField(
         label = "Phiên tự dừng khi lỗ",
