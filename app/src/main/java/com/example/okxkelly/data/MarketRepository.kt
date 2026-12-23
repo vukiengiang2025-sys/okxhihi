@@ -1,6 +1,9 @@
 package com.example.okxkelly.data
 
+import com.example.okxkelly.data.api.MAX_BACKTEST_CANDLES
 import com.example.okxkelly.data.api.OkxApiService
+import com.example.okxkelly.data.api.OkxIntervals
+import com.example.okxkelly.data.api.loadOkxCandleHistory
 import com.example.okxkelly.data.api.parseOkxCandle
 import com.example.okxkelly.data.model.Candle
 import com.example.okxkelly.data.model.OkxTicker
@@ -32,6 +35,9 @@ data class ScanRow(
 data class ScanResult(val bar: String, val rows: List<ScanRow>, val failedPairs: List<String>)
 
 private const val SCAN_PAUSE_MS = 100L
+
+/** One live page still leaves over 201 warm-up bars, enough for RSI and the regime filter, before this many new ones. */
+private const val MAX_MISSED_IN_LIVE_PAGE = 90L
 private val STABLE_BASES = setOf("USDC", "DAI", "TUSD", "FDUSD", "USDE", "PYUSD", "USDG", "USD1", "RLUSD", "EURT")
 
 /** Most traded USDT spot pairs, without stablecoin pairs whose RSI carries no trading information. */
@@ -52,6 +58,18 @@ class MarketRepository(private val api: OkxApiService) {
         val response = api.getCandles(instId, bar, KellyStrategy.LIVE_CANDLE_LIMIT)
         if (response.code != "0") error(response.msg?.takeIf { it.isNotBlank() } ?: "OKX API error (${response.code})")
         return KellyStrategy.normalizeCandles(response.data.mapNotNull(::parseOkxCandle).filter { it.confirm })
+    }
+
+    /**
+     * Closed candles covering everything after [since] plus the warm-up the indicators need.
+     * A longer absence than the history limit leaves a gap, which the caller must detect.
+     */
+    suspend fun candlesSince(instId: String, bar: String, since: Long?, now: Long = System.currentTimeMillis()): List<Candle> {
+        val interval = OkxIntervals.intervalMillis(bar) ?: error("Khung nến không hợp lệ")
+        val missed = if (since == null) 0L else (now - since) / interval
+        if (missed <= MAX_MISSED_IN_LIVE_PAGE) return recentCandles(instId, bar)
+        val count = (missed + KellyStrategy.LIVE_CANDLE_LIMIT).coerceAtMost(MAX_BACKTEST_CANDLES.toLong()).toInt()
+        return loadOkxCandleHistory(count, { limit, after -> api.getHistoryCandles(instId, bar, limit, after) }).candles
     }
 
     suspend fun snapshot(instId: String, bar: String, regimeFilter: Boolean): MarketSnapshot {

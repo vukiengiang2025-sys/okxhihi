@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -31,6 +32,8 @@ import com.example.okxkelly.ui.theme.TextMuted
 import com.example.okxkelly.ui.theme.TextPrimary
 import com.example.okxkelly.ui.theme.TextSecondary
 import com.example.okxkelly.ui.theme.WinGreen
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 @Composable
@@ -38,6 +41,7 @@ fun TradeLogItem(
     trade: Trade,
     modifier: Modifier = Modifier
 ) {
+    val timeFormat = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
     val isWon = trade.won == true
     val profitPct = (trade.profitRatio ?: 0.0) * 100
 
@@ -69,7 +73,7 @@ fun TradeLogItem(
             Spacer(modifier = Modifier.width(10.dp))
             Column {
                 Text(
-                    text = String.format(Locale.US, "Vào: $%.2f", trade.entryPrice),
+                    text = "Vào: ${price(trade.entryPrice)}",
                     color = TextPrimary,
                     fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace,
@@ -77,7 +81,7 @@ fun TradeLogItem(
                 )
                 trade.exitPrice?.let { exit ->
                     Text(
-                        text = String.format(Locale.US, "Ra: $%.2f", exit),
+                        text = "Ra: ${price(exit)}" + (trade.exitTime?.let { " · ${timeFormat.format(Date(it))}" } ?: ""),
                         color = TextSecondary,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace

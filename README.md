@@ -10,7 +10,7 @@
 - **Backtest:** 100 đến 10.000 nến, khung 1m đến 1W, trừ phí và trượt giá hai chiều.
 - **Kiểm chứng:** 70% đầu dùng để tính Kelly, 30% sau chỉ để kiểm tra. So với mua và giữ, và so với khi bật/tắt lọc regime.
 - **Monte Carlo:** 1.000 kịch bản, mỗi kịch bản 100 lệnh, rút ngẫu nhiên từ các lệnh backtest.
-- **Mô phỏng trực tiếp:** chạy theo nến mới khi ứng dụng đang mở.
+- **Phiên mô phỏng:** chạy tiếp theo nến mới kể cả khi đóng app, rồi so tỷ lệ thắng và lãi mỗi lệnh với backtest. Tham số được chốt lúc bắt đầu, nên vẫn phân tích cặp khác được trong khi phiên chạy.
 - **Gemini (tùy chọn):** nhận xét kết quả mô phỏng bằng key cá nhân.
 
 ## Quy ước tính toán
@@ -20,7 +20,8 @@
 - Kelly nhân với `n / (n + 20)`, với `n` là số lệnh, để mẫu nhỏ không tạo ra mức cược lớn.
 - Vị thế không vượt quá 100% vốn vì spot không vay.
 - Regime dùng Efficiency Ratio 50 nến (xu hướng khi trên 0,3) và độ biến động 50 nến so với 200 nến (mạnh khi trên 1,25 lần). Bộ lọc chỉ cho vào lệnh khi đi ngang và mặc định tắt.
-- Mô phỏng trực tiếp tính RSI trên 300 nến để khớp với backtest.
+- Phiên mô phỏng dùng cùng luật khớp lệnh với backtest và tính RSI trên khoảng 200 đến 300 nến khởi động. Khi app ngủ hoặc mất mạng, phiên xử lý bù các nến đã lỡ, tối đa khoảng 9.700 nến; vắng lâu hơn thì phiên dừng.
+- Khi đóng app, phiên cập nhật khoảng 15 phút một lần. Android có thể làm trễ thông báo, nhưng không làm đổi kết quả.
 - Dữ liệu có khoảng trống khiến backtest từ chối kết quả. Lệnh còn mở cuối mẫu không tính vào Kelly.
 
 ## Giới hạn quan trọng

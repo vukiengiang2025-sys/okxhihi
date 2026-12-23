@@ -5,6 +5,8 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.okxkelly.alerts.AppNotifications
+import com.example.okxkelly.alerts.PaperTrading
 import com.example.okxkelly.alerts.SignalAlerts
 import com.example.okxkelly.data.MarketRepository
 import com.example.okxkelly.data.MarketSnapshot
@@ -16,15 +18,15 @@ import com.example.okxkelly.data.api.OkxIntervals
 import com.example.okxkelly.data.api.OkxHistoryStopReason
 import com.example.okxkelly.data.api.loadOkxCandleHistory
 import com.example.okxkelly.data.model.Candle
-import com.example.okxkelly.data.model.CapitalPoint
 import com.example.okxkelly.data.model.GeminiContent
 import com.example.okxkelly.data.model.GeminiPart
 import com.example.okxkelly.data.model.GeminiRequest
 import com.example.okxkelly.data.model.SimMetrics
-import com.example.okxkelly.data.model.Trade
 import com.example.okxkelly.domain.KellyStrategy
 import com.example.okxkelly.domain.MonteCarlo
 import com.example.okxkelly.domain.MonteCarloResult
+import com.example.okxkelly.domain.PaperEnd
+import com.example.okxkelly.domain.PaperSession
 import com.example.okxkelly.domain.PerformanceReport
 import com.example.okxkelly.domain.PositionSizer
 import com.example.okxkelly.domain.StrategyEvaluation
@@ -37,18 +39,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.io.IOException
 import java.util.Locale
 
-private const val MAX_RECENT_TRADES = 500
-private const val MAX_EQUITY_POINTS = 2_000
 internal val HISTORY_LIMIT_OPTIONS = listOf(100, 300, 1_000, 5_000, 10_000)
 
 data class SimulatorUiState(
@@ -74,14 +73,7 @@ data class SimulatorUiState(
     val isScanning: Boolean = false,
     val scanProgress: String? = null,
     val alertsEnabled: Boolean = false,
-    val isRunning: Boolean = false,
-    val currentCapital: Double = 1000.0,
-    val capitalHistory: List<CapitalPoint> = emptyList(),
-    val liveTrades: List<Trade> = emptyList(),
-    val totalClosedTrades: Int = 0,
-    val totalWins: Int = 0,
-    val totalLosses: Int = 0,
-    val openTrade: Trade? = null,
+    val session: PaperSession? = null,
     val liveCandles: List<Candle> = emptyList(),
     val isCalibrating: Boolean = false,
     val isAnalyzing: Boolean = false,
@@ -137,7 +129,7 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
     )
     private val configStore = StrategyConfigStore(application)
     private val repository = MarketRepository(NetworkClients.okxService)
-    private var lastProcessedCandleTimestamp = Long.MIN_VALUE
+    private val paperStore = PaperTrading.store(application)
     init {
         val legacyPrefs = application.getSharedPreferences("okx_kelly_prefs", android.content.Context.MODE_PRIVATE)
         val legacyGeminiKey = legacyPrefs.getString("gemini_api_key", null)
@@ -161,7 +153,6 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
                 bar = saved.bar.takeIf { it in OkxIntervals.supportedBars } ?: "1H",
                 historyLimit = saved.historyLimit.takeIf { it in HISTORY_LIMIT_OPTIONS } ?: 1_000,
                 startCapital = saved.startCapital,
-                currentCapital = saved.startCapital,
                 tpPercentStr = saved.tpPercent,
                 slPercentStr = saved.slPercent,
                 feePercentStr = saved.feePercent,
@@ -170,14 +161,14 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
                 kellyMultiplier = saved.kellyMultiplier,
                 simMode = saved.simMode,
                 maxTrades = saved.maxTrades,
-                alertsEnabled = saved.alertsEnabled && SignalAlerts.canNotify(application),
-                geminiApiKey = prefs.getString("gemini_api_key", "") ?: ""
+                alertsEnabled = saved.alertsEnabled && AppNotifications.canNotify(application),
+                geminiApiKey = prefs.getString("gemini_api_key", "") ?: "",
+                session = paperStore.session.value
             )
         }
     )
     val uiState: StateFlow<SimulatorUiState> = _uiState.asStateFlow()
 
-    private var simulationJob: Job? = null
     private var calibrationJob: Job? = null
     private var analysisJob: Job? = null
     private var riskJob: Job? = null
@@ -188,14 +179,17 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             _uiState.map { it.toConfig() }.distinctUntilChanged().collect(configStore::save)
         }
+        viewModelScope.launch {
+            paperStore.session.collect { session -> _uiState.update { it.copy(session = session) } }
+        }
+        viewModelScope.launch {
+            paperStore.session.map { session -> session?.takeIf { it.isRunning }?.let { it.id to it.bar } }
+                .distinctUntilChanged()
+                .collectLatest { running -> if (running != null) followSession(running.second) }
+        }
     }
 
-    private var tradeCount = 0
-    private var consecutiveApiFailures = 0
-    private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-
     private fun invalidateCalibration(transform: (SimulatorUiState) -> SimulatorUiState) {
-        if (_uiState.value.isRunning) return
         val wasCalibrating = _uiState.value.isCalibrating
         if (wasCalibrating) calibrationJob?.cancel()
         riskJob?.cancel()
@@ -229,7 +223,7 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun updateStartCapital(value: Double) {
-        if (!_uiState.value.isRunning) _uiState.update { it.copy(startCapital = value, currentCapital = value) }
+        _uiState.update { it.copy(startCapital = value) }
     }
 
     fun updateTpPercent(value: String) = invalidateCalibration { it.copy(tpPercentStr = value) }
@@ -243,7 +237,7 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateRegimeFilter(enabled: Boolean) = invalidateCalibration { it.copy(regimeFilter = enabled) }
 
     fun updateKellyMultiplier(value: Double) {
-        if (value.isFinite() && value in 0.0..1.0 && !_uiState.value.isRunning) {
+        if (value.isFinite() && value in 0.0..1.0) {
             _uiState.update { it.copy(kellyMultiplier = value) }
             refreshRisk()
         }
@@ -307,10 +301,6 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** Opens a scanned pair for analysis with the timeframe it was scanned on. */
     fun analyzePair(instId: String, bar: String) {
-        if (_uiState.value.isRunning) {
-            _uiState.update { it.copy(userNotice = "Hãy dừng mô phỏng trước khi đổi cặp.") }
-            return
-        }
         invalidateCalibration { it.copy(instId = instId, bar = bar) }
         autoCalibrate()
     }
@@ -318,7 +308,7 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
     /** Call with true only after the notification permission has been requested. */
     fun setAlertsEnabled(enabled: Boolean) {
         val context = getApplication<Application>()
-        val allowed = !enabled || SignalAlerts.canNotify(context)
+        val allowed = !enabled || AppNotifications.canNotify(context)
         _uiState.update {
             it.copy(
                 alertsEnabled = enabled && allowed,
@@ -335,11 +325,11 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun updateSimMode(mode: String) {
-        if (!_uiState.value.isRunning) _uiState.update { it.copy(simMode = mode) }
+        _uiState.update { it.copy(simMode = mode) }
     }
 
     fun updateMaxTrades(count: Int) {
-        if (count > 0 && !_uiState.value.isRunning) _uiState.update { it.copy(maxTrades = count) }
+        if (count > 0) _uiState.update { it.copy(maxTrades = count) }
     }
 
     fun setShowSettings(show: Boolean) {
@@ -361,7 +351,7 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
     fun autoCalibrate() {
-        if (_uiState.value.isRunning || _uiState.value.isCalibrating) return
+        if (_uiState.value.isCalibrating) return
         calibrationJob = viewModelScope.launch {
             val state = _uiState.value
             _uiState.update {
@@ -475,7 +465,7 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun startSimulation() {
         val state = _uiState.value
-        if (state.isRunning) return
+        if (state.session?.isRunning == true) return
         if (state.isCalibrating) {
             _uiState.update { it.copy(userNotice = "Đợi backtest tải và kiểm tra dữ liệu xong trước khi bắt đầu mô phỏng.") }
             return
@@ -494,166 +484,73 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
 
-        val expectedIntervalMillis = OkxIntervals.intervalMillis(state.bar)
-        if (expectedIntervalMillis == null) {
-            _uiState.update { it.copy(userNotice = "Khung nến không được hỗ trợ.") }
-            return
-        }
-        val pollingDelayMillis = OkxIntervals.livePollingDelayMillis(expectedIntervalMillis)
-        tradeCount = 0
-        consecutiveApiFailures = 0
-        lastProcessedCandleTimestamp = Long.MIN_VALUE
-        val initialPoints = listOf(
-            CapitalPoint(time = timeFormat.format(Date()), capital = state.startCapital)
+        val costPerSide = state.costPerSide ?: return
+        val lossRatio = metrics.averageLossRatio
+        val session = PaperSession(
+            id = System.currentTimeMillis(),
+            instId = state.instId,
+            bar = state.bar,
+            tpRatio = tpPct / 100.0,
+            slRatio = slPct / 100.0,
+            costPerSide = costPerSide,
+            regimeFilter = state.regimeFilter,
+            positionShare = PositionSizer.affordableRisk(metrics.kellyFraction * state.kellyMultiplier, lossRatio) / lossRatio,
+            tradeLimit = when (state.simMode) {
+                "single" -> 1
+                "limited" -> state.maxTrades
+                else -> null
+            },
+            startCapital = state.startCapital,
+            backtestWinRate = metrics.winRate,
+            backtestExpectancy = metrics.expectancy
         )
-
-        _uiState.update {
-            it.copy(
-                isRunning = true,
-                currentCapital = state.startCapital,
-                capitalHistory = initialPoints,
-                liveTrades = emptyList(),
-                totalClosedTrades = 0,
-                totalWins = 0,
-                totalLosses = 0,
-                openTrade = null,
-                userNotice = "Đang chạy giả lập với dữ liệu thị trường trực tiếp từ OKX..."
-            )
-        }
-
-        simulationJob?.cancel()
-        simulationJob = viewModelScope.launch {
-            while (isActive && _uiState.value.isRunning) {
-                processTick()
-                delay(pollingDelayMillis)
-            }
+        changeSession("Đã bắt đầu phiên mô phỏng ${session.instId} · ${session.bar}. Phiên tiếp tục khi bạn đóng app.") {
+            paperStore.start(session)
         }
     }
 
     fun stopSimulation() {
-        simulationJob?.cancel()
-        simulationJob = null
-        _uiState.update { it.copy(isRunning = false, userNotice = "Đã dừng giả lập.") }
-    }
-
-    private suspend fun processTick() {
-        val state = _uiState.value
-        try {
-            val interval = OkxIntervals.intervalMillis(state.bar) ?: error("Unsupported candle interval")
-            val candles = repository.recentCandles(state.instId, state.bar)
-            if (candles.size < KellyStrategy.MIN_LIVE_CANDLES) error("Cần ít nhất ${KellyStrategy.MIN_LIVE_CANDLES} nến đã xác nhận để RSI khớp với backtest (nhận ${candles.size})")
-            consecutiveApiFailures = 0
-
-            if (lastProcessedCandleTimestamp == Long.MIN_VALUE) {
-                // Start from a live baseline; never create a position from history before the session.
-                lastProcessedCandleTimestamp = candles.last().timestamp
-                _uiState.update { it.copy(liveCandles = candles) }
-                return
-            }
-
-            val pendingCandles = candles.filter { it.timestamp > lastProcessedCandleTimestamp }
-            if (pendingCandles.isEmpty()) return
-            if (KellyStrategy.hasCandleGap(lastProcessedCandleTimestamp, pendingCandles, interval)) {
-                _uiState.update {
-                    it.copy(
-                        isRunning = false,
-                        liveCandles = candles,
-                        userNotice = "Đã dừng giả lập an toàn: phát hiện thiếu nến dữ liệu. Hãy hiệu chuẩn và bắt đầu phiên mới."
-                    )
-                }
-                simulationJob?.cancel()
-                return
-            }
-
-            val rsi = KellyStrategy.calculateRSI(candles, 14)
-            val tp = (state.tpPercentStr.toDoubleOrNull() ?: return) / 100.0
-            val sl = (state.slPercentStr.toDoubleOrNull() ?: return) / 100.0
-            val costPerSide = state.costPerSide ?: return
-            val metrics = state.metrics ?: return
-            if (!metrics.kellyFraction.isFinite() || metrics.kellyFraction !in 0.0000001..1.0) error("Kelly fraction is invalid")
-            var openTrade = state.openTrade
-            var capital = state.currentCapital
-            val completedTrades = state.liveTrades.toMutableList()
-            val history = state.capitalHistory.toMutableList()
-            var totalClosedTrades = state.totalClosedTrades
-            var totalWins = state.totalWins
-            var totalLosses = state.totalLosses
-            var shouldStop = false
-            var arithmeticStopNotice: String? = null
-
-            for (candle in pendingCandles) {
-                val index = candles.indexOfFirst { it.timestamp == candle.timestamp }
-                // A crossover is known at the previous candle close, so fill at this candle's open.
-                // A position opened here is then exposed to this candle's full high/low range.
-                if (openTrade == null && index >= KellyStrategy.MIN_ENTRY_INDEX && KellyStrategy.isEntrySignal(candles, rsi, index - 1, state.regimeFilter)) {
-                    openTrade = Trade(type = "BUY", entryPrice = candle.open, entryTime = candle.timestamp)
-                }
-                val activeTrade = openTrade
-                if (activeTrade != null) {
-                    val grossRatio = KellyStrategy.exitRatioOnCandle(activeTrade.entryPrice, candle, tp, sl)
-                    if (grossRatio != null) {
-                        val closed = KellyStrategy.closeTrade(activeTrade, grossRatio, costPerSide, candle.timestamp)
-                        val netRatio = closed.profitRatio ?: error("Closed trade has no result")
-                        val won = closed.won == true
-                        val riskBudget = capital * PositionSizer.affordableRisk(metrics.kellyFraction * state.kellyMultiplier, metrics.averageLossRatio)
-                        val pnl = riskBudget * netRatio / metrics.averageLossRatio
-                        val nextCapital = capital + pnl
-                        if (!riskBudget.isFinite() || riskBudget <= 0.0 || !pnl.isFinite() || !nextCapital.isFinite()) {
-                            shouldStop = true
-                            arithmeticStopNotice = "Dừng an toàn: phép tính vốn vượt phạm vi số hợp lệ."
-                            break
-                        }
-                        capital = nextCapital.coerceAtLeast(0.0)
-                        tradeCount++
-                        completedTrades.add(0, closed)
-                        if (completedTrades.size > MAX_RECENT_TRADES) completedTrades.removeAt(completedTrades.lastIndex)
-                        totalClosedTrades++
-                        if (won) totalWins++ else totalLosses++
-                        history.add(CapitalPoint(time = timeFormat.format(Date()), capital = capital))
-                        if (history.size > MAX_EQUITY_POINTS) history.removeAt(0)
-                        openTrade = null
-                        if (state.simMode == "single" || (state.simMode == "limited" && tradeCount >= state.maxTrades) || capital <= 0.0) {
-                            shouldStop = true
-                        }
-                    }
-                }
-                lastProcessedCandleTimestamp = candle.timestamp
-                if (shouldStop) break
-            }
-
-            _uiState.update {
-                it.copy(
-                    liveCandles = candles,
-                    openTrade = openTrade,
-                    currentCapital = capital,
-                    capitalHistory = history,
-                    liveTrades = completedTrades,
-                    totalClosedTrades = totalClosedTrades,
-                    totalWins = totalWins,
-                    totalLosses = totalLosses,
-                    isRunning = if (shouldStop) false else it.isRunning,
-                    userNotice = arithmeticStopNotice ?: if (shouldStop) "Đã hoàn thành phiên giả lập ($tradeCount lệnh)." else it.userNotice
-                )
-            }
-            if (shouldStop) simulationJob?.cancel()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            consecutiveApiFailures++
-            val stopAfterRepeatedFailures = consecutiveApiFailures >= 5
-            _uiState.update {
-                it.copy(
-                    isRunning = if (stopAfterRepeatedFailures) false else it.isRunning,
-                    userNotice = if (stopAfterRepeatedFailures) {
-                        "Đã dừng giả lập sau 5 lỗi dữ liệu liên tiếp: ${e.localizedMessage ?: "hãy kiểm tra kết nối"}"
-                    } else {
-                        "Lỗi dữ liệu thị trường ($consecutiveApiFailures/5); đang thử lại: ${e.localizedMessage ?: "thử lại sau"}"
-                    }
-                )
-            }
-            if (stopAfterRepeatedFailures) simulationJob?.cancel()
+        val session = _uiState.value.session?.takeIf { it.isRunning } ?: return
+        changeSession("Đã dừng phiên mô phỏng.") {
+            paperStore.update(session.id) { it.copy(end = PaperEnd.STOPPED) }
+            PaperTrading.cancelWork(getApplication())
         }
     }
+
+    private fun changeSession(successNotice: String, change: () -> Unit) {
+        viewModelScope.launch {
+            val notice = try {
+                withContext(Dispatchers.IO) { change() }
+                successNotice
+            } catch (e: IOException) {
+                "Không lưu được phiên mô phỏng: ${e.localizedMessage ?: "hãy kiểm tra bộ nhớ máy"}"
+            }
+            _uiState.update { it.copy(aiAnalysis = null, userNotice = notice) }
+        }
+    }
+
+    /** Polls while the app is alive; the background worker covers the rest. Cancelled when the session ends. */
+    private suspend fun followSession(bar: String) {
+        val interval = OkxIntervals.intervalMillis(bar) ?: return
+        PaperTrading.schedule(getApplication())
+        var failing = false
+        while (true) {
+            try {
+                PaperTrading.advance(getApplication())
+                failing = false
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // The missed candles are replayed on the next success, so an outage never ends the session.
+                if (!failing) {
+                    _uiState.update { it.copy(userNotice = "Chưa cập nhật được phiên mô phỏng, sẽ tự thử lại: ${e.localizedMessage ?: "hãy kiểm tra kết nối"}") }
+                }
+                failing = true
+            }
+            delay(OkxIntervals.livePollingDelayMillis(interval))
+        }
+    }
+
     fun runAIAnalysis() {
         val state = _uiState.value
         val effectiveGeminiKey = state.geminiApiKey.trim()
@@ -668,7 +565,8 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
 
-        if (state.liveTrades.isEmpty()) {
+        val session = state.session
+        if (session == null || session.trades.isEmpty()) {
             _uiState.update {
                 it.copy(userNotice = "Cần có ít nhất 1 lệnh đã hoàn thành để AI đánh giá. Hãy khởi chạy giả lập trước.")
             }
@@ -679,25 +577,22 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
         analysisJob = viewModelScope.launch {
             _uiState.update { it.copy(isAnalyzing = true, aiAnalysis = null, userNotice = null) }
             try {
-                val totalTrades = state.totalClosedTrades
-                val wins = state.totalWins
-                val losses = state.totalLosses
-                val winRate = if (totalTrades > 0) (wins.toDouble() / totalTrades) * 100.0 else 0.0
 
                 val prompt = """
                 Bạn là chuyên gia phân tích định lượng (Quantitative Analyst). Hãy đánh giá kết quả của chiến lược giao dịch tự động dựa trên công thức Kelly:
                 
                 Thông số giả lập:
-                - Cặp giao dịch: ${state.instId} (Khung: ${state.bar})
-                - Vốn ban đầu: $${String.format(Locale.US, "%.2f", state.startCapital)}
-                - Vốn hiện tại: $${String.format(Locale.US, "%.2f", state.currentCapital)}
-                - Lãi/Lỗ ròng: $${String.format(Locale.US, "%.2f", state.currentCapital - state.startCapital)}
-                - Tổng số lệnh: $totalTrades
-                - Lệnh Thắng / Thua: $wins / $losses
-                - Tỷ lệ Thắng (Win Rate): ${String.format(Locale.US, "%.1f", winRate)}%
-                - Hệ số Kelly đã dùng: ${state.kellyMultiplier}x
-                - Phí + trượt giá mỗi chiều: ${String.format(Locale.US, "%.3f", (state.costPerSide ?: 0.0) * 100)}% (lãi/lỗ đã trừ)
-                - Kỳ vọng mỗi lệnh trên phần kiểm chứng: ${state.evaluation?.validation?.let { String.format(Locale.US, "%.3f%% (%d lệnh)", it.expectancy * 100, it.totalTrades) } ?: "không có"}
+                - Cặp giao dịch: ${session.instId} (Khung: ${session.bar})
+                - Vốn ban đầu: $${String.format(Locale.US, "%.2f", session.startCapital)}
+                - Vốn hiện tại: $${String.format(Locale.US, "%.2f", session.capital)}
+                - Lãi/Lỗ ròng: $${String.format(Locale.US, "%.2f", session.capital - session.startCapital)}
+                - Tổng số lệnh: ${session.closedCount}
+                - Lệnh Thắng / Thua: ${session.winCount} / ${session.closedCount - session.winCount}
+                - Tỷ lệ Thắng (Win Rate): ${String.format(Locale.US, "%.1f", (session.winRate ?: 0.0) * 100)}%
+                - Vốn dùng mỗi lệnh theo Kelly: ${String.format(Locale.US, "%.1f", session.positionShare * 100)}%
+                - Take Profit / Stop Loss: ${String.format(Locale.US, "%.2f%% / %.2f%%", session.tpRatio * 100, session.slRatio * 100)}
+                - Phí + trượt giá mỗi chiều: ${String.format(Locale.US, "%.3f", session.costPerSide * 100)}% (lãi/lỗ đã trừ)
+                - Lãi trung bình mỗi lệnh, mô phỏng so với backtest: ${String.format(Locale.US, "%.3f%% so với %.3f%%", (session.expectancy ?: 0.0) * 100, session.backtestExpectancy * 100)}
                 
                 Yêu cầu:
                 1. Đánh giá mức độ hiệu quả của phương pháp Kelly trong đợt giả lập này. (Công thức có phát huy tác dụng bảo vệ vốn / tối ưu lợi nhuận không?)
@@ -744,7 +639,6 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
 
     override fun onCleared() {
         super.onCleared()
-        simulationJob?.cancel()
         calibrationJob?.cancel()
         analysisJob?.cancel()
         riskJob?.cancel()

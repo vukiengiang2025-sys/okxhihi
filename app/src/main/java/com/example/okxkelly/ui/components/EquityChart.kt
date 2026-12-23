@@ -30,7 +30,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import com.example.okxkelly.data.model.CapitalPoint
 import com.example.okxkelly.ui.theme.BorderDark
 import com.example.okxkelly.ui.theme.LimeAccent
 import com.example.okxkelly.ui.theme.SurfaceDark
@@ -41,7 +40,7 @@ import java.util.Locale
 
 @Composable
 fun EquityChart(
-    history: List<CapitalPoint>,
+    history: List<Double>,
     currentCapital: Double,
     startCapital: Double,
     modifier: Modifier = Modifier
@@ -105,7 +104,7 @@ fun EquityChart(
             ) {
                 if (history.size < 2) {
                     Text(
-                        text = "Đang chờ dữ liệu mô phỏng…",
+                        text = "Chưa có lệnh nào đóng",
                         color = TextMuted,
                         fontSize = 11.sp,
                         letterSpacing = 2.sp,
@@ -115,8 +114,8 @@ fun EquityChart(
 
                 Canvas(
                     modifier = Modifier.fillMaxSize().semantics {
-                        val minimum = history.minOfOrNull { it.capital } ?: currentCapital
-                        val maximum = history.maxOfOrNull { it.capital } ?: currentCapital
+                        val minimum = history.minOrNull() ?: currentCapital
+                        val maximum = history.maxOrNull() ?: currentCapital
                         contentDescription = if (history.size < 2) {
                             "Biểu đồ vốn mô phỏng chưa có đủ dữ liệu. Vốn hiện tại ${String.format(Locale.US, "%.2f", currentCapital)} đô la."
                         } else {
@@ -143,9 +142,8 @@ fun EquityChart(
 
                     if (history.size < 2) return@Canvas
 
-                    val values = history.map { it.capital }
-                    var minVal = values.minOrNull() ?: startCapital
-                    var maxVal = values.maxOrNull() ?: startCapital
+                    var minVal = history.minOrNull() ?: startCapital
+                    var maxVal = history.maxOrNull() ?: startCapital
                     if (minVal == maxVal) {
                         minVal -= 10.0
                         maxVal += 10.0
@@ -154,7 +152,7 @@ fun EquityChart(
 
                     val points = history.mapIndexed { idx, pt ->
                         val x = (idx.toFloat() / (history.size - 1)) * w
-                        val y = h - ((pt.capital - minVal) / range).toFloat() * (h * 0.85f) - (h * 0.08f)
+                        val y = h - ((pt - minVal) / range).toFloat() * (h * 0.85f) - (h * 0.08f)
                         Offset(x, y)
                     }
 

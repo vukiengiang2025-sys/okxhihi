@@ -1,5 +1,9 @@
 package com.example.okxkelly.ui
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -38,6 +42,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,6 +61,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -82,10 +88,13 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.okxkelly.ui.components.EquityChart
 import com.example.okxkelly.ui.components.EvaluationCard
+import com.example.okxkelly.ui.components.PaperSessionCard
 import com.example.okxkelly.ui.components.ScannerPanel
 import com.example.okxkelly.ui.components.SettingsDialog
 import com.example.okxkelly.ui.components.TradeLogItem
 import com.example.okxkelly.ui.components.TradePlanCard
+import com.example.okxkelly.ui.components.price
+import com.example.okxkelly.ui.components.signedPercent
 import com.example.okxkelly.ui.theme.BgDark
 import com.example.okxkelly.ui.theme.BorderDark
 import com.example.okxkelly.ui.theme.LimeAccent
@@ -116,6 +125,20 @@ fun SimulatorScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var selectedBottomTab by remember { mutableIntStateOf(0) }
     var mainTab by rememberSaveable { mutableIntStateOf(TAB_ANALYSIS) }
+    var confirmReplace by rememberSaveable { mutableStateOf(false) }
+    var confirmStop by rememberSaveable { mutableStateOf(false) }
+    val session = state.session
+    val isRunning = session?.isRunning == true
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { viewModel.startSimulation() }
+    val start = {
+        confirmStop = false
+        // The session runs either way; permission only decides whether its trades are announced.
+        if (state.metrics != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.startSimulation()
+        }
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -131,12 +154,14 @@ fun SimulatorScreen(
             // Header Section
             item {
                 HeaderSection(
-                    isRunning = state.isRunning,
+                    isRunning = isRunning,
                     isCalibrating = state.isCalibrating,
                     onOpenSettings = { viewModel.setShowSettings(true) },
                     onAutoCalibrate = { viewModel.autoCalibrate() },
-                    onStartSimulation = { viewModel.startSimulation() },
-                    onStopSimulation = { viewModel.stopSimulation() }
+                    onStartSimulation = {
+                        if (state.metrics != null && (state.session?.closedCount ?: 0) > 0) confirmReplace = true else start()
+                    },
+                    onStopSimulation = { confirmStop = true }
                 )
                 Spacer(modifier = Modifier.height(16.dp))
             }
@@ -258,11 +283,7 @@ fun SimulatorScreen(
 
                 // Kelly Metrics Stats Row
                 item {
-                    KellyMetricsRow(
-                        metrics = state.metrics,
-                        startCapital = state.startCapital,
-                        currentCapital = state.currentCapital
-                    )
+                    KellyMetricsRow(metrics = state.metrics)
                     Spacer(modifier = Modifier.height(16.dp))
                 }
 
@@ -290,12 +311,17 @@ fun SimulatorScreen(
             }
 
             if (mainTab == TAB_SIMULATION) {
+                item {
+                    PaperSessionCard(session)
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+
                 // Interactive Equity Chart
                 item {
                     EquityChart(
-                        history = state.capitalHistory,
-                        currentCapital = state.currentCapital,
-                        startCapital = state.startCapital,
+                        history = session?.equity.orEmpty(),
+                        currentCapital = session?.capital ?: state.startCapital,
+                        startCapital = session?.startCapital ?: state.startCapital,
                         modifier = Modifier.height(300.dp)
                     )
                     Spacer(modifier = Modifier.height(16.dp))
@@ -325,7 +351,7 @@ fun SimulatorScreen(
                                         fontSize = 12.sp,
                                         color = if (selectedBottomTab == 0) LimeAccent else TextSecondary
                                     )
-                                    if (state.openTrade != null) {
+                                    if (session?.openTrade != null) {
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Box(
                                             modifier = Modifier
@@ -365,8 +391,8 @@ fun SimulatorScreen(
                     // Trade Log Tab
                     item {
                         TradeLogTabContent(
-                            openTrade = state.openTrade,
-                            liveTrades = state.liveTrades
+                            openTrade = session?.openTrade,
+                            liveTrades = session?.trades.orEmpty()
                         )
                     }
                 } else {
@@ -375,7 +401,7 @@ fun SimulatorScreen(
                         AiEvaluationTabContent(
                             isAnalyzing = state.isAnalyzing,
                             analysisText = state.aiAnalysis,
-                            hasTrades = state.liveTrades.isNotEmpty(),
+                            hasTrades = session?.trades?.isNotEmpty() == true,
                             onRunAnalysis = { viewModel.runAIAnalysis() }
                         )
                     }
@@ -389,6 +415,25 @@ fun SimulatorScreen(
         }
     }
 
+    if (confirmReplace) {
+        ConfirmDialog(
+            title = "Bắt đầu phiên mới?",
+            text = "Nhật ký ${session?.closedCount ?: 0} lệnh của phiên cũ sẽ bị xóa.",
+            confirmLabel = "Bắt đầu",
+            onConfirm = start,
+            onDismiss = { confirmReplace = false }
+        )
+    }
+    if (confirmStop && isRunning) {
+        ConfirmDialog(
+            title = "Dừng phiên mô phỏng?",
+            text = "Phiên đã dừng không chạy tiếp được. Kết quả vẫn xem được cho đến khi bạn bắt đầu phiên mới.",
+            confirmLabel = "Dừng",
+            onConfirm = { viewModel.stopSimulation() },
+            onDismiss = { confirmStop = false }
+        )
+    }
+
     if (state.showSettings) {
         SettingsDialog(
             initialGeminiApiKey = state.geminiApiKey,
@@ -396,6 +441,26 @@ fun SimulatorScreen(
             onSave = { geminiKey -> viewModel.saveSettings(geminiKey) }
         )
     }
+}
+
+@Composable
+private fun ConfirmDialog(title: String, text: String, confirmLabel: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceDark,
+        title = { Text(title, color = TextPrimary) },
+        text = { Text(text, color = TextSecondary) },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onDismiss()
+                    onConfirm()
+                },
+                modifier = Modifier.testTag("confirm_button")
+            ) { Text(confirmLabel, color = LimeAccent) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy", color = TextSecondary) } }
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -467,7 +532,7 @@ private fun HeaderSection(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = onAutoCalibrate,
-                enabled = !isRunning && !isCalibrating,
+                enabled = !isCalibrating,
                 shape = RoundedCornerShape(8.dp),
                 border = androidx.compose.foundation.BorderStroke(1.dp, BorderDark),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
@@ -576,7 +641,6 @@ private fun ParametersCard(
                 value = state.instId,
                 onValueChange = onInstIdChange,
                 label = { Text("Cặp Giao Dịch", fontSize = 11.sp) },
-                enabled = !state.isRunning,
                 singleLine = true,
                 modifier = Modifier
                     .weight(1.2f)
@@ -592,7 +656,6 @@ private fun ParametersCard(
             Box(modifier = Modifier.weight(0.8f)) {
                 OutlinedButton(
                     onClick = { expandedBar = true },
-                    enabled = !state.isRunning,
                     shape = RoundedCornerShape(8.dp),
                     border = androidx.compose.foundation.BorderStroke(1.dp, BorderDark),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
@@ -631,7 +694,6 @@ private fun ParametersCard(
         Box(modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(
                 onClick = { expandedHistoryLimit = true },
-                enabled = !state.isRunning,
                 shape = RoundedCornerShape(8.dp),
                 border = androidx.compose.foundation.BorderStroke(1.dp, BorderDark),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
@@ -668,7 +730,6 @@ private fun ParametersCard(
             onValueChange = { str -> onCapitalChange(str.toDoubleOrNull() ?: 0.0) },
             label = { Text("Vốn Ban Đầu (A - USD)", fontSize = 11.sp) },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            enabled = !state.isRunning,
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
@@ -690,7 +751,6 @@ private fun ParametersCard(
                 onValueChange = onTpChange,
                 label = { Text("Take Profit (%)", fontSize = 11.sp) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                enabled = !state.isRunning,
                 singleLine = true,
                 modifier = Modifier
                     .weight(1f)
@@ -708,7 +768,6 @@ private fun ParametersCard(
                 onValueChange = onSlChange,
                 label = { Text("Stop Loss (%)", fontSize = 11.sp) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                enabled = !state.isRunning,
                 singleLine = true,
                 modifier = Modifier
                     .weight(1f)
@@ -731,7 +790,6 @@ private fun ParametersCard(
                 onValueChange = onFeeChange,
                 label = { Text("Phí mỗi chiều (%)", fontSize = 11.sp) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                enabled = !state.isRunning,
                 singleLine = true,
                 modifier = Modifier
                     .weight(1f)
@@ -749,7 +807,6 @@ private fun ParametersCard(
                 onValueChange = onSlippageChange,
                 label = { Text("Trượt giá mỗi chiều (%)", fontSize = 11.sp) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                enabled = !state.isRunning,
                 singleLine = true,
                 modifier = Modifier
                     .weight(1f)
@@ -770,7 +827,6 @@ private fun ParametersCard(
                 .fillMaxWidth()
                 .toggleable(
                     value = state.regimeFilter,
-                    enabled = !state.isRunning,
                     role = Role.Switch,
                     onValueChange = onRegimeFilterChange
                 )
@@ -781,7 +837,7 @@ private fun ParametersCard(
                 Text("Lọc theo regime", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 Text("Chỉ vào lệnh khi thị trường đi ngang; cần hơn 200 nến", color = TextSecondary, fontSize = 11.sp)
             }
-            Switch(checked = state.regimeFilter, onCheckedChange = null, enabled = !state.isRunning)
+            Switch(checked = state.regimeFilter, onCheckedChange = null)
         }
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -792,7 +848,6 @@ private fun ParametersCard(
                 label = "CHẾ ĐỘ CHẠY",
                 selected = state.simMode,
                 options = listOf("continuous" to "Liên tục", "single" to "1 lệnh", "limited" to "N lệnh"),
-                enabled = !state.isRunning,
                 onSelect = onSimModeChange,
                 modifier = Modifier.weight(1.2f).testTag("sim_mode_dropdown")
             )
@@ -804,7 +859,7 @@ private fun ParametersCard(
                 onValueChange = { onMaxTradesChange(it.toIntOrNull() ?: 1) },
                 label = { Text("Số Lệnh (N)", fontSize = 11.sp) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                enabled = !state.isRunning && state.simMode == "limited",
+                enabled = state.simMode == "limited",
                 singleLine = true,
                 modifier = Modifier
                     .weight(0.8f)
@@ -825,7 +880,6 @@ private fun ParametersCard(
             label = "MỨC KELLY",
             selected = state.kellyMultiplier,
             options = listOf(0.25 to "0.25x (thận trọng)", 0.5 to "0.5x (Half Kelly)", 1.0 to "1.0x (Full Kelly, rủi ro cao)"),
-            enabled = !state.isRunning,
             onSelect = onKellyMultiplierChange,
             modifier = Modifier.fillMaxWidth().testTag("kelly_multiplier_dropdown")
         )
@@ -837,7 +891,6 @@ private fun <T> DropdownField(
     label: String,
     selected: T,
     options: List<Pair<T, String>>,
-    enabled: Boolean,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -845,7 +898,6 @@ private fun <T> DropdownField(
     Box(modifier = modifier) {
         OutlinedButton(
             onClick = { expanded = true },
-            enabled = enabled,
             shape = RoundedCornerShape(8.dp),
             border = androidx.compose.foundation.BorderStroke(1.dp, BorderDark),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
@@ -936,12 +988,7 @@ private fun MarketCandlesCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun KellyMetricsRow(
-    metrics: com.example.okxkelly.data.model.SimMetrics?,
-    startCapital: Double,
-    currentCapital: Double
-) {
-    val pnl = currentCapital - startCapital
+private fun KellyMetricsRow(metrics: com.example.okxkelly.data.model.SimMetrics?) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -971,9 +1018,15 @@ private fun KellyMetricsRow(
                 Text(text = metrics?.let { String.format(Locale.US, "%.2f%%", it.kellyFraction * 100) } ?: "--", color = LimeAccent, fontSize = 20.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace)
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(text = "Lãi/lỗ mô phỏng", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(text = "Lãi TB mỗi lệnh", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(4.dp))
-                Text(text = String.format(Locale.US, "%s$%.2f", if (pnl >= 0) "+" else "", pnl), color = if (pnl >= 0) WinGreen else LossRed, fontSize = 18.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                Text(
+                    text = metrics?.let { signedPercent(it.expectancy, 2) } ?: "--",
+                    color = metrics?.let { if (it.expectancy > 0.0) WinGreen else LossRed } ?: TextPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
             }
         }
     }
@@ -1007,7 +1060,7 @@ private fun TradeLogTabContent(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = String.format(Locale.US, "Đang mở lệnh BUY @ $%.2f", openTrade.entryPrice),
+                    text = "Đang mở lệnh mua giả lập ở giá ${price(openTrade.entryPrice)}",
                     color = LimeAccent,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,

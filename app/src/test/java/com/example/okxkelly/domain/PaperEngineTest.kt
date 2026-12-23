@@ -1,0 +1,134 @@
+package com.example.okxkelly.domain
+
+import com.example.okxkelly.alerts.paperUpdateText
+import com.example.okxkelly.data.PaperSessionStore
+import com.example.okxkelly.data.model.Candle
+import java.io.File
+import kotlin.math.exp
+import kotlin.random.Random
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class PaperEngineTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    private val interval = 60_000L
+
+    private fun randomWalk(count: Int, seed: Int = 7): List<Candle> {
+        val random = Random(seed)
+        var price = 100.0
+        return (0 until count).map { index ->
+            val open = price
+            price *= exp((random.nextDouble() - 0.5) * 0.008)
+            Candle((index + 1L) * interval, open, maxOf(open, price) + 0.1, minOf(open, price) - 0.1, price, 0.0, 0.0, 0.0, true)
+        }
+    }
+
+    private fun session(limit: Int? = null, filter: Boolean = false, lastCandleTime: Long? = null) = PaperSession(
+        id = 1L, instId = "BTC-USDT", bar = "1m", tpRatio = 0.01, slRatio = 0.01, costPerSide = 0.001, regimeFilter = filter,
+        positionShare = 0.5, tradeLimit = limit, startCapital = 1_000.0, backtestWinRate = 0.5, backtestExpectancy = 0.001,
+        lastCandleTime = lastCandleTime
+    )
+
+    @Test fun replayMatchesTheBacktest() {
+        val candles = randomWalk(3_000)
+        for (filter in listOf(false, true)) {
+            val backtest = KellyStrategy.backtestDetailed(candles, 0.01, 0.01, interval, 0.001, filter)
+            val start = session(filter = filter, lastCandleTime = candles[KellyStrategy.MIN_ENTRY_INDEX - 1].timestamp)
+            val result = PaperEngine.advance(start, candles, interval)
+            assertTrue(backtest.closedTrades.size > 5)
+            assertEquals(backtest.closedTrades, result.trades.reversed())
+            assertEquals(backtest.openTrade, result.openTrade)
+            assertEquals(backtest.metrics.winRate, result.winRate!!, 1e-12)
+            assertEquals(backtest.metrics.expectancy, result.expectancy!!, 1e-12)
+            assertEquals(1_000.0 * backtest.closedTrades.fold(1.0) { c, t -> c * (1 + 0.5 * t.profitRatio!!) }, result.capital, 1e-6)
+        }
+    }
+
+    /** The app may poll every bar or wake after hours; both must reach the same state from their own candle windows. */
+    @Test fun sleepingSessionCatchesUpToTheSameState() {
+        val candles = randomWalk(3_000)
+        fun run(filter: Boolean, step: () -> Int): PaperSession {
+            var end = KellyStrategy.LIVE_CANDLE_LIMIT
+            var current = PaperEngine.advance(session(filter = filter), candles.take(end), interval)
+            while (end < candles.size) {
+                end = minOf(end + step(), candles.size)
+                // A live page holds 300 bars, so up to 90 of them are new.
+                current = PaperEngine.advance(current, candles.subList(end - KellyStrategy.LIVE_CANDLE_LIMIT, end), interval)
+            }
+            return current
+        }
+        for (filter in listOf(false, true)) {
+            val everyBar = run(filter) { 1 }
+            val random = Random(3)
+            assertTrue(everyBar.closedCount > 5)
+            assertEquals(everyBar, run(filter) { random.nextInt(1, 91) })
+        }
+    }
+
+    @Test fun firstRunOnlySetsTheBaseline() {
+        val candles = randomWalk(300)
+        val result = PaperEngine.advance(session(), candles, interval)
+        assertEquals(candles.last().timestamp, result.lastCandleTime)
+        assertNull(result.openTrade)
+        assertEquals(0, result.closedCount)
+        assertEquals(result, PaperEngine.advance(result, candles, interval))
+    }
+
+    @Test fun missingCandlesEndTheSessionWithoutTrading() {
+        val candles = randomWalk(400)
+        val baseline = PaperEngine.advance(session(), candles.take(300), interval)
+        val result = PaperEngine.advance(baseline, candles.filterIndexed { i, _ -> i != 310 }, interval)
+        assertEquals(PaperEnd.DATA_GAP, result.end)
+        assertEquals(baseline.copy(end = PaperEnd.DATA_GAP), result)
+        assertEquals(result, PaperEngine.advance(result, candles, interval))
+    }
+
+    @Test fun tradeLimitEndsTheSession() {
+        val candles = randomWalk(3_000)
+        val result = PaperEngine.advance(session(limit = 2, lastCandleTime = candles[200].timestamp), candles, interval)
+        assertEquals(2, result.closedCount)
+        assertEquals(PaperEnd.LIMIT_REACHED, result.end)
+        assertEquals(result.trades.first().exitTime, result.lastCandleTime)
+    }
+
+    @Test fun storeSurvivesRestartAndProtectsARunningSession() {
+        val file = File(folder.root, "paper.json")
+        val store = PaperSessionStore(file)
+        assertNull(store.session.value)
+        assertTrue(store.start(session()))
+        assertFalse(store.start(session().copy(id = 2L)))
+        val candles = randomWalk(3_000)
+        store.update(1L) { PaperEngine.advance(it.copy(lastCandleTime = candles[200].timestamp), candles, interval) }
+        val saved = store.session.value!!
+        assertTrue(saved.closedCount > 0)
+        assertEquals(saved, PaperSessionStore(file).session.value)
+
+        assertNull(store.update(9L) { it.copy(capital = 0.0) })
+        assertNotNull(store.update(1L) { it.copy(end = PaperEnd.STOPPED) })
+        // A download that finishes after the stop must not revive the session.
+        assertNull(store.update(1L) { it.copy(end = null) })
+        assertTrue(store.start(session().copy(id = 2L)))
+    }
+
+    @Test fun unreadableFileIsIgnored() {
+        val file = File(folder.root, "paper.json").apply { writeText("{broken") }
+        assertNull(PaperSessionStore(file).session.value)
+    }
+
+    @Test fun updateTextReportsOnlyChanges() {
+        val candles = randomWalk(3_000)
+        val before = session(limit = 1, lastCandleTime = candles[200].timestamp)
+        val after = PaperEngine.advance(before, candles, interval)
+        val text = paperUpdateText(before, after)!!
+        assertTrue(text, text.contains("Đóng 1 lệnh giả lập") && text.contains("đủ số lệnh"))
+        assertNull(paperUpdateText(before, before.copy(lastCandleTime = 5L)))
+        assertNull(paperUpdateText(after, after))
+    }
+}
