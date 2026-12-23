@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import androidx.core.content.FileProvider
+import com.example.okxkelly.data.Backup
 import com.example.okxkelly.data.model.Trade
 import com.example.okxkelly.domain.PaperSession
 import java.io.File
@@ -37,6 +38,9 @@ internal object Sharing {
         file(context, "${session.instId}-${session.bar}-${session.id}.png").apply {
             outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
+
+    fun writeBackup(context: Context, backup: Backup): File =
+        file(context, "kelly-quant-${SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())}.json").apply { writeText(backup.toJson()) }
 
     fun open(context: Context, file: File, mimeType: String) {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)

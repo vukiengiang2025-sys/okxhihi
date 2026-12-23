@@ -20,6 +20,10 @@ class PriceAlertStore(file: File) {
         return true
     }
 
+    /** Adds alerts from a backup, skipping known ones and those beyond the limit. */
+    @Synchronized
+    fun restore(alerts: List<PriceAlert>) = write((_alerts.value + alerts).distinctBy { it.id }.take(MAX_ALERTS))
+
     @Synchronized
     fun delete(id: Long) = write(_alerts.value.filterNot { it.id == id })
 

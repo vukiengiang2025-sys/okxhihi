@@ -1,6 +1,9 @@
 package com.example.okxkelly.ui.components
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,6 +36,7 @@ import java.util.Date
 import java.util.Locale
 
 /** Form for a new price alert, and the alerts set so far. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PriceAlertsPanel(
     instId: String,
@@ -50,6 +54,14 @@ fun PriceAlertsPanel(
         Caption("Kiểm tra mỗi phút khi mở app, khoảng 15 phút một lần khi đóng app. Mỗi cảnh báo chỉ báo một lần.")
         Spacer(modifier = Modifier.height(8.dp))
         PickerButton("Cặp", instId + (currentPrice?.let { " · ${price(it)}" } ?: ""), onPickPair)
+        Spacer(modifier = Modifier.height(4.dp))
+        if (currentPrice != null) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(-5, -2, 2, 5).forEach { percent ->
+                    SecondaryButton("%+d%%".format(percent), onClick = { target = price(currentPrice * (1.0 + percent / 100.0)) })
+                }
+            }
+        }
         NumberField("Báo khi giá chạm", target, { target = it }, "alert_price", Modifier.fillMaxWidth())
         Spacer(modifier = Modifier.height(8.dp))
         PrimaryButton(

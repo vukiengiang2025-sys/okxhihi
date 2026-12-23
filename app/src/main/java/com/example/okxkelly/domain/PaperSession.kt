@@ -7,7 +7,7 @@ import kotlinx.serialization.Serializable
 private const val MAX_RECENT_TRADES = 500
 private const val MAX_EQUITY_POINTS = 2_000
 
-enum class PaperEnd { STOPPED, LIMIT_REACHED, DATA_GAP }
+enum class PaperEnd { STOPPED, LIMIT_REACHED, DATA_GAP, LOSS_LIMIT }
 
 /**
  * A forward test with its strategy frozen at the start, so later edits in the app cannot change it.
@@ -29,6 +29,8 @@ data class PaperSession(
     val backtestWinRate: Double,
     val backtestExpectancy: Double,
     val strategy: EntryStrategy = EntryStrategy.RSI_REVERSAL,
+    /** The session ends once this share of the starting capital is lost. */
+    val maxLossRatio: Double? = null,
     val capital: Double = startCapital,
     val lastCandleTime: Long? = null,
     val lastClose: Double? = null,
@@ -106,7 +108,11 @@ object PaperEngine {
             closedCount = closedCount,
             winCount = session.winCount + if (net > 0.0) 1 else 0,
             netRatioSum = session.netRatioSum + net,
-            end = if (session.tradeLimit != null && closedCount >= session.tradeLimit) PaperEnd.LIMIT_REACHED else null
+            end = when {
+                session.maxLossRatio != null && capital <= session.startCapital * (1.0 - session.maxLossRatio) -> PaperEnd.LOSS_LIMIT
+                session.tradeLimit != null && closedCount >= session.tradeLimit -> PaperEnd.LIMIT_REACHED
+                else -> null
+            }
         )
     }
 }

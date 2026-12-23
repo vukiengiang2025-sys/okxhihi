@@ -23,6 +23,17 @@ class PaperSessionStore(file: File) {
         return true
     }
 
+    /** Adds sessions from a backup, skipping known ones and those beyond the limits. Returns how many were added. */
+    @Synchronized
+    fun restore(sessions: List<PaperSession>): Int {
+        val current = _sessions.value
+        val added = sessions.distinctBy { it.id }.filter { new -> current.none { it.id == new.id } }
+        val (running, ended) = (current + added).partition { it.isRunning }
+        val kept = (running.take(MAX_RUNNING) + ended.sortedByDescending { it.id }.take(MAX_ENDED)).sortedByDescending { it.id }
+        if (kept != current) write(kept)
+        return added.count { it in kept }
+    }
+
     /** Applies [transform] unless session [id] has ended or been removed. Returns the states before and after. */
     @Synchronized
     fun update(id: Long, transform: (PaperSession) -> PaperSession): Pair<PaperSession, PaperSession>? {

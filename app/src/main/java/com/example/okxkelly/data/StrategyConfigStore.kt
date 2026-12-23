@@ -5,6 +5,7 @@ import androidx.core.content.edit
 import com.example.okxkelly.data.api.OkxIntervals
 import com.example.okxkelly.domain.EntryStrategy
 import com.example.okxkelly.domain.KellyStrategy
+import kotlinx.serialization.Serializable
 
 enum class ThemeMode(val label: String) { SYSTEM("Theo máy"), LIGHT("Sáng"), DARK("Tối") }
 
@@ -18,11 +19,14 @@ enum class RiskPreset(val label: String, val tpPercent: String, val slPercent: S
 }
 
 val HISTORY_LIMIT_OPTIONS = listOf(100, 300, 1_000, 5_000, 10_000)
+val KELLY_OPTIONS = listOf(0.25, 0.5, 1.0)
+val MAX_LOSS_OPTIONS = listOf(0, 5, 10, 20, 30)
 
 /** Validated numbers behind the text fields. Ratios, not percentages. */
 data class StrategyInputs(val tpRatio: Double, val slRatio: Double, val costPerSide: Double, val capital: Double)
 
 /** Settings that survive a restart. Numeric inputs stay as typed; they are validated when used. */
+@Serializable
 data class StrategyConfig(
     val instId: String = "BTC-USDT",
     val strategy: EntryStrategy = EntryStrategy.RSI_REVERSAL,
@@ -37,6 +41,8 @@ data class StrategyConfig(
     val kellyMultiplier: Double = 0.25,
     val simMode: SimMode = SimMode.CONTINUOUS,
     val maxTrades: Int = 5,
+    /** Percent of the starting capital a paper session may lose before it stops. 0 never stops it. */
+    val maxLossPercent: Int = 0,
     val alertsEnabled: Boolean = false,
     val weeklyReport: Boolean = false,
     val watchlist: Set<String> = emptySet(),
@@ -97,9 +103,10 @@ class StrategyConfigStore(context: Context) {
             feePercent = prefs.getString("feePercent", null) ?: default.feePercent,
             slippagePercent = prefs.getString("slippagePercent", null) ?: default.slippagePercent,
             regimeFilter = prefs.getBoolean("regimeFilter", default.regimeFilter),
-            kellyMultiplier = prefs.getString("kellyMultiplier", null)?.toDoubleOrNull() ?: default.kellyMultiplier,
+            kellyMultiplier = prefs.getString("kellyMultiplier", null)?.toDoubleOrNull()?.takeIf { it in KELLY_OPTIONS } ?: default.kellyMultiplier,
             simMode = enum("simMode", default.simMode),
             maxTrades = prefs.getInt("maxTrades", default.maxTrades),
+            maxLossPercent = prefs.getInt("maxLossPercent", 0).takeIf { it in MAX_LOSS_OPTIONS } ?: 0,
             alertsEnabled = prefs.getBoolean("alertsEnabled", default.alertsEnabled),
             weeklyReport = prefs.getBoolean("weeklyReport", default.weeklyReport),
             // The returned set must not be modified, and a later edit would otherwise share it.
@@ -125,6 +132,7 @@ class StrategyConfigStore(context: Context) {
         putString("kellyMultiplier", config.kellyMultiplier.toString())
         putString("simMode", config.simMode.name)
         putInt("maxTrades", config.maxTrades)
+        putInt("maxLossPercent", config.maxLossPercent)
         putBoolean("alertsEnabled", config.alertsEnabled)
         putBoolean("weeklyReport", config.weeklyReport)
         putStringSet("watchlist", config.watchlist)

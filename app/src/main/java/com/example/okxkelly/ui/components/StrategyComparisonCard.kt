@@ -62,8 +62,8 @@ fun StrategyComparisonCard(
                     if (isSelected) Caption("Đang chọn")
                 }
                 Column(horizontalAlignment = Alignment.End) {
-                    Result("70% đầu", row.training)
-                    Result("30% sau", row.validation)
+                    MetricsLine("70% đầu", row.training)
+                    MetricsLine("30% sau", row.validation)
                 }
             }
         }
@@ -72,7 +72,7 @@ fun StrategyComparisonCard(
 }
 
 @Composable
-private fun Result(label: String, metrics: SimMetrics) {
+internal fun MetricsLine(label: String, metrics: SimMetrics) {
     val hasTrades = metrics.totalTrades > 0
     Row {
         Text("$label  ", color = TextSecondary, fontSize = 12.sp)

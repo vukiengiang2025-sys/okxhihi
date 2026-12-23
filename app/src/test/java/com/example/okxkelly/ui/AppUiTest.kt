@@ -7,8 +7,10 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -94,6 +96,21 @@ class AppUiTest {
             compose.waitForIdle()
             compose.onNodeWithTag("analysis_list").performScrollToNode(hasText("Kết luận cho", substring = true))
             waitForText("Kết luận cho EMA cắt lên")
+        }
+    }
+
+    @Test fun pickingAnExitPairKeepsTheGridOpen() {
+        stores.config.save(stores.config.load().copy(advanced = true, tpPercent = "7"))
+        launch().use {
+            // The list builds only what is near the screen, so look for the button until the backtest is there.
+            compose.waitUntil(10_000) {
+                runCatching { compose.onNodeWithTag("analysis_list").performScrollToNode(hasTestTag("exit_grid_button")) }.isSuccess
+            }
+            compose.onNodeWithTag("exit_grid_button").performClick()
+            waitForText("Chạm một dòng để dùng")
+            compose.onAllNodes(hasTestTag("exit_row")).onFirst().performScrollTo().performClick()
+            compose.waitUntil(10_000) { stores.config.load().tpPercent != "7" }
+            waitForText("Chạm một dòng để dùng")
         }
     }
 

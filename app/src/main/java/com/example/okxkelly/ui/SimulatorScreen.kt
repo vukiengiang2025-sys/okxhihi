@@ -71,6 +71,7 @@ fun SimulatorScreen(viewModel: SimulatorViewModel, state: SimulatorUiState, link
     var pickingPairFor by rememberSaveable { mutableStateOf<PairTarget?>(null) }
     var alertPair by rememberSaveable { mutableStateOf<String?>(null) }
     val snackbar = remember { SnackbarHostState() }
+    val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(viewModel::restoreBackup) }
     val askToNotify = rememberNotificationPermission()
     val shareRequest by viewModel.shareRequest.collectAsStateWithLifecycle()
 
@@ -138,6 +139,9 @@ fun SimulatorScreen(viewModel: SimulatorViewModel, state: SimulatorUiState, link
                     askToNotify { }
                     tab = AppTab.PAPER
                 },
+                onTryExits = viewModel::tryExits,
+                onUseExits = viewModel::useExits,
+                onCheckPairs = viewModel::checkOtherPairs,
                 modifier = content
             )
             AppTab.SCAN -> ScanTab(
@@ -158,6 +162,10 @@ fun SimulatorScreen(viewModel: SimulatorViewModel, state: SimulatorUiState, link
                 onDelete = viewModel::deleteSession,
                 onShareCsv = viewModel::shareCsv,
                 onShareImage = viewModel::shareImage,
+                onReuse = { session ->
+                    viewModel.reuseSettings(session)
+                    tab = AppTab.ANALYSIS
+                },
                 onAnalyze = { session -> if (state.geminiApiKey.isBlank()) showSettings = true else viewModel.analyzeWithGemini(session) },
                 modifier = content
             )
@@ -195,6 +203,15 @@ fun SimulatorScreen(viewModel: SimulatorViewModel, state: SimulatorUiState, link
             onShowGuide = {
                 showSettings = false
                 showGuide = true
+            },
+            onBackup = {
+                showSettings = false
+                viewModel.shareBackup()
+            },
+            onRestore = {
+                showSettings = false
+                // Some file managers report JSON as plain or binary data.
+                openBackup.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
             },
             onDismiss = { showSettings = false }
         )

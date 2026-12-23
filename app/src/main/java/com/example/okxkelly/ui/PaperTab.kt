@@ -61,6 +61,7 @@ fun PaperTab(
     onDelete: (Long) -> Unit,
     onShareCsv: (PaperSession) -> Unit,
     onShareImage: (PaperSession, Bitmap) -> Unit,
+    onReuse: (PaperSession) -> Unit,
     onAnalyze: (PaperSession) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -109,6 +110,9 @@ fun PaperTab(
                     modifier = Modifier.weight(0.8f).testTag("end_session")
                 )
             }
+        }
+        item(key = "reuse") {
+            SecondaryButton("Dùng lại thông số này", onClick = { onReuse(session) }, modifier = Modifier.fillMaxWidth().testTag("reuse_button"))
         }
         item(key = "log_title") {
             SectionTitle("Nhật ký lệnh")

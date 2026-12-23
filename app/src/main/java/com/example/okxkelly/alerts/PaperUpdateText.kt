@@ -21,6 +21,7 @@ internal fun paperUpdateText(before: PaperSession, after: PaperSession): String?
     when (after.end.takeIf { before.isRunning }) {
         PaperEnd.LIMIT_REACHED -> parts += "Phiên đã đủ số lệnh."
         PaperEnd.DATA_GAP -> parts += "Phiên đã dừng vì thiếu nến dữ liệu."
+        PaperEnd.LOSS_LIMIT -> parts += "Phiên đã dừng vì chạm mức lỗ tối đa."
         PaperEnd.STOPPED, null -> Unit
     }
     return parts.joinToString(" ").ifEmpty { null }

@@ -2,12 +2,14 @@ package com.example.okxkelly.ui
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.okxkelly.alerts.AppNotifications
 import com.example.okxkelly.alerts.BackgroundMonitor
 import com.example.okxkelly.alerts.scanScope
 import com.example.okxkelly.data.AppStores
+import com.example.okxkelly.data.Backup
 import com.example.okxkelly.data.CachedCandles
 import com.example.okxkelly.data.MarketRepository
 import com.example.okxkelly.data.MarketSnapshot
@@ -26,8 +28,11 @@ import com.example.okxkelly.data.model.GeminiContent
 import com.example.okxkelly.data.model.GeminiPart
 import com.example.okxkelly.data.model.GeminiRequest
 import com.example.okxkelly.data.model.OkxTicker
+import com.example.okxkelly.data.model.SimMetrics
 import com.example.okxkelly.data.number
 import com.example.okxkelly.domain.EntryStrategy
+import com.example.okxkelly.domain.ExitGrid
+import com.example.okxkelly.domain.ExitGridRow
 import com.example.okxkelly.domain.KellyStrategy
 import com.example.okxkelly.domain.MonteCarlo
 import com.example.okxkelly.domain.MonteCarloResult
@@ -42,12 +47,17 @@ import com.example.okxkelly.domain.StrategyEvaluator
 import com.example.okxkelly.domain.TradePlan
 import com.example.okxkelly.domain.Verdict
 import com.example.okxkelly.widget.PaperWidget
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.math.BigDecimal
+import java.math.MathContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -62,6 +72,10 @@ private const val MIN_BACKTEST_CANDLES = 50
 private const val EVALUATE_DELAY_MS = 400L
 private const val SESSION_POLL_MS = 5_000L
 private const val PRICE_POLL_MS = 60_000L
+private const val CHECKED_PAIRS = 8
+private const val CHECK_CANDLES = 1_000
+private const val CHECK_PAUSE_MS = 150L
+private const val MAX_BACKUP_BYTES = 20_000_000
 
 /** Everything computed from one set of candles and settings, so the parts can never disagree. */
 data class BacktestView(
@@ -75,12 +89,21 @@ data class BacktestView(
     val impliedLeverage: Double?
 )
 
+data class PairCheckRow(val instId: String, val metrics: SimMetrics)
+
+/** The current settings on other pairs. [failedPairs] had too few candles or could not be read. */
+data class PairCheck(val rows: List<PairCheckRow>, val failedPairs: List<String>)
+
 data class SimulatorUiState(
     val config: StrategyConfig = StrategyConfig(),
     val candles: List<Candle> = emptyList(),
     val backtest: BacktestView? = null,
     val isLoadingCandles: Boolean = false,
     val loadProgress: String? = null,
+    val exitGrid: List<ExitGridRow>? = null,
+    val isTryingExits: Boolean = false,
+    val pairCheck: PairCheck? = null,
+    val pairCheckProgress: String? = null,
     val market: MarketSnapshot? = null,
     val isLoadingMarket: Boolean = false,
     val pairs: List<OkxTicker> = emptyList(),
@@ -121,6 +144,8 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
 
     private var candlesJob: Job? = null
     private var evaluateJob: Job? = null
+    private var researchJob: Job? = null
+    private var pairCheckJob: Job? = null
     private var marketJob: Job? = null
     private var scanJob: Job? = null
 
@@ -166,6 +191,7 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
         val new = transform(old)
         if (new == old) return
         _uiState.update { it.copy(config = new) }
+        if (!new.givesSameBacktestAs(old)) clearResearch(keepExits = new == old.copy(tpPercent = new.tpPercent, slPercent = new.slPercent, kellyMultiplier = new.kellyMultiplier))
         if (!new.needsSameCandlesAs(old)) {
             candlesJob?.cancel()
             evaluateJob?.cancel()
@@ -185,6 +211,15 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
             scanJob?.cancel()
             _uiState.update { it.copy(scan = null, isScanning = false, scanProgress = null) }
         }
+    }
+
+    /** The exit grid does not depend on the chosen TP/SL, so it survives picking one of its rows. */
+    private fun clearResearch(keepExits: Boolean) {
+        pairCheckJob?.cancel()
+        _uiState.update { it.copy(pairCheck = null, pairCheckProgress = null) }
+        if (keepExits) return
+        researchJob?.cancel()
+        _uiState.update { it.copy(exitGrid = null, isTryingExits = false) }
     }
 
     fun toggleWatch(instId: String) = updateConfig {
@@ -228,6 +263,7 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
         candlesJob = viewModelScope.launch {
             try {
                 val candles = loadCandles(config)
+                clearResearch(keepExits = false)
                 _uiState.update { it.copy(candles = candles, isLoadingCandles = false, loadProgress = null) }
                 evaluate()
                 refreshMarket()
@@ -282,6 +318,71 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
             } catch (e: Exception) {
                 _uiState.update { it.copy(backtest = null) }
                 notify("Backtest thất bại: ${e.reason()}")
+            }
+        }
+    }
+
+    fun tryExits() {
+        val state = _uiState.value
+        val inputs = state.config.inputs ?: return notify("Kiểm tra lại các ô nhập.")
+        val interval = OkxIntervals.intervalMillis(state.config.bar) ?: return
+        if (state.isTryingExits || state.candles.isEmpty()) return
+        _uiState.update { it.copy(isTryingExits = true) }
+        researchJob = viewModelScope.launch {
+            try {
+                val rows = withContext(Dispatchers.Default) {
+                    ExitGrid.run(state.candles, interval, inputs.costPerSide, state.config.regimeFilter, state.config.strategy) { ensureActive() }
+                }
+                _uiState.update { it.copy(exitGrid = rows, isTryingExits = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isTryingExits = false) }
+                notify("Không thử được TP/SL: ${e.reason()}")
+            }
+        }
+    }
+
+    fun useExits(row: ExitGridRow) = updateConfig { it.copy(tpPercent = row.tpRatio.asPercentText(), slPercent = row.slRatio.asPercentText()) }
+
+    fun checkOtherPairs() {
+        val config = _uiState.value.config
+        val inputs = config.inputs ?: return notify("Kiểm tra lại các ô nhập.")
+        val interval = OkxIntervals.intervalMillis(config.bar) ?: return
+        if (_uiState.value.pairCheckProgress != null) return
+        _uiState.update { it.copy(pairCheckProgress = "") }
+        pairCheckJob = viewModelScope.launch {
+            try {
+                val pairs = repository.pairs().map { it.instId }.filter { it != config.instId }.take(CHECKED_PAIRS)
+                val failed = mutableListOf<String>()
+                val rows = pairs.mapIndexedNotNull { index, instId ->
+                    _uiState.update { it.copy(pairCheckProgress = "${index + 1}/${pairs.size}") }
+                    delay(CHECK_PAUSE_MS)
+                    try {
+                        val candles = loadOkxCandleHistory(
+                            minOf(config.historyLimit, CHECK_CANDLES),
+                            { limit, after -> NetworkClients.okxService.getHistoryCandles(instId, config.bar, limit, after) }
+                        ).candles
+                        if (candles.size < MIN_BACKTEST_CANDLES) error("quá ít nến")
+                        withContext(Dispatchers.Default) {
+                            val trades = KellyStrategy.backtestDetailed(
+                                candles, inputs.tpRatio, inputs.slRatio, interval, inputs.costPerSide, config.regimeFilter, config.strategy
+                            ).closedTrades
+                            PairCheckRow(instId, KellyStrategy.computeMetrics(trades, inputs.tpRatio, inputs.slRatio, inputs.costPerSide))
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        failed += instId
+                        null
+                    }
+                }
+                _uiState.update { it.copy(pairCheck = PairCheck(rows, failed), pairCheckProgress = null) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(pairCheckProgress = null) }
+                notify("Không thử được cặp khác: ${e.reason()}")
             }
         }
     }
@@ -372,7 +473,8 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
             startCapital = inputs.capital,
             backtestWinRate = training.winRate,
             backtestExpectancy = training.expectancy,
-            strategy = state.config.strategy
+            strategy = state.config.strategy,
+            maxLossRatio = state.config.maxLossPercent.takeIf { it > 0 }?.div(100.0)
         )
         changeStores {
             if (stores.paper.start(session)) {
@@ -385,6 +487,17 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun selectSession(id: Long) = _uiState.update { it.copy(selectedSessionId = id) }
+
+    /** Puts a session's rules back into the analysis form. Fees stay as they are now. */
+    fun reuseSettings(session: PaperSession) {
+        updateConfig {
+            it.copy(
+                instId = session.instId, bar = session.bar, strategy = session.strategy, regimeFilter = session.regimeFilter,
+                tpPercent = session.tpRatio.asPercentText(), slPercent = session.slRatio.asPercentText()
+            )
+        }
+        if (_uiState.value.candles.isEmpty()) runBacktest()
+    }
 
     fun stopSession(id: Long) = changeStores {
         stores.paper.update(id) { it.copy(end = PaperEnd.STOPPED) }
@@ -413,6 +526,43 @@ class SimulatorViewModel(application: Application) : AndroidViewModel(applicatio
     fun shareCsv(session: PaperSession) = share("text/csv") { Sharing.writeCsv(getApplication(), session) }
 
     fun shareImage(session: PaperSession, image: Bitmap) = share("image/png") { Sharing.writeImage(getApplication(), session, image) }
+
+    fun shareBackup() = share("application/json") {
+        Sharing.writeBackup(getApplication(), Backup(_uiState.value.config, stores.paper.sessions.value, stores.priceAlerts.alerts.value))
+    }
+
+    /** Adds what the file holds to what is here, and takes over its settings. */
+    fun restoreBackup(uri: Uri) {
+        viewModelScope.launch {
+            val backup = try {
+                withContext(Dispatchers.IO) {
+                    val bytes = getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readAtMost(MAX_BACKUP_BYTES) }
+                    Backup.parse(bytes?.decodeToString() ?: throw IOException("không mở được file"))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: IllegalArgumentException) {
+                return@launch notify("File này không phải bản sao lưu của app.")
+            } catch (e: Exception) {
+                return@launch notify("Không đọc được file: ${e.reason()}")
+            }
+            val canNotify = AppNotifications.canNotify(getApplication())
+            // Saving and loading replaces values this version does not offer.
+            stores.config.save(
+                backup.config.copy(
+                    onboarded = true,
+                    alertsEnabled = backup.config.alertsEnabled && canNotify,
+                    weeklyReport = backup.config.weeklyReport && canNotify
+                )
+            )
+            updateConfig { stores.config.load() }
+            changeStores {
+                val added = stores.paper.restore(backup.sessions)
+                stores.priceAlerts.restore(backup.priceAlerts)
+                "Đã khôi phục thông số và $added phiên mô phỏng."
+            }
+        }
+    }
 
     /** The screen opens the share sheet, because that needs an activity. */
     data class ShareRequest(val file: File, val mimeType: String)
@@ -521,6 +671,21 @@ internal fun backtestView(candles: List<Candle>, config: StrategyConfig): Backte
         risk = risk,
         impliedLeverage = if (lossRatio > 0.0) wanted / lossRatio else null
     )
+}
+
+/** 0.015 becomes "1.5", the form the input fields use. */
+internal fun Double.asPercentText(): String =
+    BigDecimal(this * 100).round(MathContext(6)).stripTrailingZeros().toPlainString()
+
+private fun InputStream.readAtMost(limit: Int): ByteArray {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+    while (true) {
+        val count = read(buffer)
+        if (count < 0) return out.toByteArray()
+        out.write(buffer, 0, count)
+        if (out.size() > limit) throw IOException("file quá lớn")
+    }
 }
 
 private fun Exception.reason(): String = when (this) {

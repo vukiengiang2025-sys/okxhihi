@@ -19,18 +19,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.okxkelly.data.HISTORY_LIMIT_OPTIONS
+import com.example.okxkelly.data.KELLY_OPTIONS
+import com.example.okxkelly.data.MAX_LOSS_OPTIONS
 import com.example.okxkelly.data.RiskPreset
 import com.example.okxkelly.data.SimMode
 import com.example.okxkelly.data.StrategyConfig
 import com.example.okxkelly.data.api.OkxIntervals
 import com.example.okxkelly.data.number
 import com.example.okxkelly.domain.EntryStrategy
+import com.example.okxkelly.domain.ExitGridRow
 import com.example.okxkelly.ui.components.CandleChartCard
 import com.example.okxkelly.ui.components.Caption
 import com.example.okxkelly.ui.components.DropdownField
 import com.example.okxkelly.ui.components.EvaluationCard
+import com.example.okxkelly.ui.components.ExitGridCard
 import com.example.okxkelly.ui.components.MetricsCard
 import com.example.okxkelly.ui.components.NumberField
+import com.example.okxkelly.ui.components.PairCheckCard
 import com.example.okxkelly.ui.components.Panel
 import com.example.okxkelly.ui.components.PickerButton
 import com.example.okxkelly.ui.components.PrimaryButton
@@ -50,6 +55,9 @@ fun AnalysisTab(
     onRunBacktest: () -> Unit,
     onRefreshMarket: () -> Unit,
     onStartSession: () -> Unit,
+    onTryExits: () -> Unit,
+    onUseExits: (ExitGridRow) -> Unit,
+    onCheckPairs: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val config = state.config
@@ -84,6 +92,7 @@ fun AnalysisTab(
                 slRatio = evaluation?.slRatio ?: 0.0,
                 instId = config.instId,
                 bar = config.bar,
+                strategy = evaluation?.strategy ?: config.strategy,
                 isLoading = state.isLoadingCandles
             )
         }
@@ -105,7 +114,9 @@ fun AnalysisTab(
                 onRefresh = onRefreshMarket
             )
         }
+        if (backtest != null) item(key = "pair_check") { PairCheckCard(state.pairCheck, state.pairCheckProgress, onCheckPairs) }
         if (backtest != null && config.advanced) {
+            item(key = "exit_grid") { ExitGridCard(state.exitGrid, state.isTryingExits, onTryExits, onUseExits) }
             item(key = "evaluation") {
                 EvaluationCard(backtest.evaluation, backtest.monteCarlo, backtest.report, backtest.impliedLeverage)
             }
@@ -199,7 +210,7 @@ private fun AdvancedSettings(config: StrategyConfig, onChange: ((StrategyConfig)
         DropdownField(
             label = "Mức Kelly",
             selected = config.kellyMultiplier,
-            options = listOf(0.25 to "0.25x", 0.5 to "0.5x", 1.0 to "1x"),
+            options = KELLY_OPTIONS.map { it to "${it}x" },
             onSelect = { multiplier -> onChange { it.copy(kellyMultiplier = multiplier) } },
             modifier = Modifier.weight(1f).testTag("kelly_dropdown")
         )
@@ -229,4 +240,12 @@ private fun AdvancedSettings(config: StrategyConfig, onChange: ((StrategyConfig)
             )
         }
     }
+    Spacer(modifier = Modifier.height(10.dp))
+    DropdownField(
+        label = "Phiên tự dừng khi lỗ",
+        selected = config.maxLossPercent,
+        options = MAX_LOSS_OPTIONS.map { it to if (it == 0) "Không dừng" else "$it% vốn ban đầu" },
+        onSelect = { percent -> onChange { it.copy(maxLossPercent = percent) } },
+        modifier = Modifier.testTag("max_loss_dropdown")
+    )
 }

@@ -8,14 +8,16 @@ App có bốn tab. Chế độ cơ bản chỉ hiện những gì cần để qu
 
 - **Phân tích:** chọn cặp bằng ô tìm kiếm, chọn một trong bốn chiến lược và một mức rủi ro có sẵn (Thận trọng, Cân bằng, Mạo hiểm), rồi backtest 100 đến 10.000 nến, khung 1m đến 1W, trừ phí và trượt giá hai chiều.
   - Kết luận một dòng: đáng chạy mô phỏng, chưa đủ dữ liệu, hoặc nên tránh, kèm lý do.
-  - Biểu đồ nến đánh dấu điểm vào, điểm ra, vùng TP và SL của từng lệnh.
+  - Biểu đồ nến đánh dấu điểm vào, điểm ra, vùng TP và SL của từng lệnh, kèm đường chỉ báo của chiến lược.
   - Bảng so sánh cả bốn chiến lược trên cùng dữ liệu, phí và TP/SL.
+  - Thử cùng thông số trên 8 cặp khác, và thử 25 cặp TP/SL xếp hạng theo 70% dữ liệu đầu.
   - Kế hoạch lệnh: giá vào, TP, SL, số tiền, khối lượng (có nút sao chép), spread, độ lệch orderbook, funding và trượt giá ước tính.
   - Kiểm chứng: 70% đầu dùng để tính Kelly, 30% sau chỉ để kiểm tra; so với mua và giữ; Monte Carlo 1.000 kịch bản.
 - **Quét:** đọc 15 cặp USDT giao dịch nhiều nhất hoặc danh sách theo dõi của bạn, xếp cặp có tín hiệu lên đầu.
-- **Mô phỏng:** chạy tối đa 10 phiên cùng lúc, tiếp tục cả khi đóng app, giữ lại 50 phiên đã dừng. Tham số được chốt lúc bắt đầu. Xuất CSV hoặc chia sẻ ảnh kết quả. Gemini có thể nhận xét phiên nếu bạn nhập key cá nhân.
+- **Mô phỏng:** chạy tối đa 10 phiên cùng lúc, tiếp tục cả khi đóng app, giữ lại 50 phiên đã dừng. Tham số được chốt lúc bắt đầu và dùng lại được cho lần sau; có thể tự dừng khi lỗ 5% đến 30%. Xuất CSV hoặc chia sẻ ảnh kết quả. Gemini có thể nhận xét phiên nếu bạn nhập key cá nhân.
 - **Cảnh báo:** tín hiệu mua (khung từ 15m), mức giá, và báo cáo tuần. Chạm thông báo để mở đúng cặp hoặc phiên.
-- **Widget** màn hình chính, giao diện sáng/tối, và giải thích thuật ngữ khi chạm vào nhãn có ⓘ.
+- **Sao lưu** thông số, phiên và cảnh báo giá ra file JSON để chuyển máy (không gồm Gemini key).
+- **Widget** màn hình chính, lối tắt khi giữ icon, giao diện sáng/tối, và giải thích thuật ngữ khi chạm vào nhãn có ⓘ.
 
 ## Quy ước tính toán
 

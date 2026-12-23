@@ -1,15 +1,23 @@
 package com.example.okxkelly.ui.components
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -31,6 +39,7 @@ import com.example.okxkelly.ui.theme.WinGreen
 import java.util.Locale
 
 /** Scans the most traded pairs, or the watchlist, with the current strategy settings. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ScannerPanel(
     bar: String,
@@ -78,7 +87,13 @@ fun ScannerPanel(
                 fontWeight = FontWeight.Bold
             )
             Caption("Chạm vào một cặp để backtest và tính khối lượng.")
-            scan.rows.forEach { row ->
+            var order by rememberSaveable { mutableStateOf(ScanOrder.SIGNAL) }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ScanOrder.entries.forEach { option ->
+                    FilterChip(selected = order == option, onClick = { order = option }, label = { Text(option.label) })
+                }
+            }
+            order.sort(scan.rows).forEach { row ->
                 HorizontalDivider(modifier = Modifier.padding(top = 8.dp), color = BorderColor)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     ScanRowItem(row, Modifier.weight(1f)) { onSelect(row.instId, scan.bar) }
@@ -90,6 +105,17 @@ fun ScannerPanel(
                 Caption("Không đọc được: ${scan.failedPairs.joinToString()}")
             }
         }
+    }
+}
+
+/** [SIGNAL] keeps the order of the scan itself. */
+internal enum class ScanOrder(val label: String) {
+    SIGNAL("Tín hiệu"), CHANGE("Tăng 24h"), VOLUME("Khối lượng");
+
+    fun sort(rows: List<ScanRow>): List<ScanRow> = when (this) {
+        SIGNAL -> rows
+        CHANGE -> rows.sortedByDescending { it.change24h ?: Double.NEGATIVE_INFINITY }
+        VOLUME -> rows.sortedByDescending { it.quoteVolume24h }
     }
 }
 

@@ -1,6 +1,7 @@
 package com.example.okxkelly.ui.components
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,6 +29,8 @@ fun SettingsDialog(
     onThemeChange: (ThemeMode) -> Unit,
     onSaveGeminiKey: (String) -> Unit,
     onShowGuide: () -> Unit,
+    onBackup: () -> Unit,
+    onRestore: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var key by remember(geminiApiKey) { mutableStateOf(geminiApiKey) }
@@ -44,6 +47,13 @@ fun SettingsDialog(
                     modifier = Modifier.testTag("theme_dropdown")
                 )
                 TextButton(onClick = onShowGuide) { Text("Xem lại hướng dẫn") }
+                Spacer(modifier = Modifier.height(8.dp))
+                SectionTitle("Sao lưu")
+                Caption("Lưu thông số, phiên mô phỏng và cảnh báo giá ra file để chuyển máy hoặc cài lại app. Không gồm khóa Gemini.")
+                Row {
+                    TextButton(onClick = onBackup) { Text("Tạo file") }
+                    TextButton(onClick = onRestore) { Text("Khôi phục") }
+                }
                 Spacer(modifier = Modifier.height(8.dp))
                 SectionTitle("Gemini (tùy chọn)")
                 Caption("Chỉ dùng để nhận xét phiên mô phỏng. Dữ liệu OKX không cần API key.")

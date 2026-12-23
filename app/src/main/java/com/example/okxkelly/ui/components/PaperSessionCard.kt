@@ -31,11 +31,12 @@ fun PaperSessionCard(session: PaperSession, modifier: Modifier = Modifier) {
                 null -> "Đang chạy, kể cả khi đóng app"
                 PaperEnd.STOPPED -> "Đã dừng"
                 PaperEnd.LIMIT_REACHED -> "Đã đủ số lệnh"
+                PaperEnd.LOSS_LIMIT -> "Đã dừng vì chạm mức lỗ tối đa"
                 PaperEnd.DATA_GAP -> "Đã dừng vì thiếu nến dữ liệu"
             },
             color = when (session.end) {
                 null -> Accent
-                PaperEnd.DATA_GAP -> LossRed
+                PaperEnd.DATA_GAP, PaperEnd.LOSS_LIMIT -> LossRed
                 else -> TextPrimary
             },
             fontSize = 15.sp,
@@ -46,6 +47,7 @@ fun PaperSessionCard(session: PaperSession, modifier: Modifier = Modifier) {
         StatRow("TP / SL", "${percent(session.tpRatio, 2)} / ${percent(session.slRatio, 2)}")
         StatRow("Vốn dùng mỗi lệnh", percent(session.positionShare), term = Term.POSITION_SHARE)
         StatRow("Lọc theo regime", if (session.regimeFilter) "Bật" else "Tắt", term = Term.REGIME)
+        session.maxLossRatio?.let { StatRow("Tự dừng khi lỗ", percent(it, 0)) }
         StatRow("Lệnh đã đóng", session.closedCount.toString() + (session.tradeLimit?.let { "/$it" } ?: ""))
         StatRow("Thắng (backtest)", "${session.winRate?.let { percent(it) } ?: "--"} (${percent(session.backtestWinRate)})")
         StatRow(

@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
@@ -38,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.okxkelly.data.model.Candle
 import com.example.okxkelly.data.model.Trade
+import com.example.okxkelly.domain.EntryStrategy
 import com.example.okxkelly.ui.theme.Accent
 import com.example.okxkelly.ui.theme.BorderColor
 import com.example.okxkelly.ui.theme.LossRed
@@ -59,6 +61,7 @@ fun CandleChartCard(
     slRatio: Double,
     instId: String,
     bar: String,
+    strategy: EntryStrategy,
     isLoading: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -75,6 +78,7 @@ fun CandleChartCard(
         var width by remember { mutableIntStateOf(1) }
         var dragged by remember { mutableFloatStateOf(0f) }
         val window = CandleWindow.of(candles.size, size, fromEnd)
+        val levels = remember(candles, strategy) { strategy.levels(candles) }
         val measurer = rememberTextMeasurer()
         val timeFormat = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
 
@@ -111,7 +115,7 @@ fun CandleChartCard(
                         "${timeFormat.format(Date(candles[window.end - 1].timestamp))}, giá đóng cửa cuối ${price(candles[window.end - 1].close)}"
                 }
         ) {
-            drawCandles(candles, window, trades, selected, tpRatio, slRatio, measurer)
+            drawCandles(candles, window, levels, trades, selected, tpRatio, slRatio, measurer)
         }
         Row(modifier = Modifier.fillMaxWidth()) {
             Text(timeFormat.format(Date(candles[window.start].timestamp)), color = TextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
@@ -140,13 +144,21 @@ fun CandleChartCard(
             trade.profitRatio?.let { StatRow("Lãi/lỗ sau phí", signedPercent(it, 2), if (it > 0.0) WinGreen else LossRed) }
         }
         Spacer(modifier = Modifier.height(4.dp))
-        Caption("Vùng xanh đến TP, vùng đỏ đến SL. Kéo ngang để xem nến cũ.")
+        Caption(
+            "Vùng xanh đến TP, vùng đỏ đến SL. " + when (strategy) {
+                EntryStrategy.RSI_REVERSAL -> ""
+                EntryStrategy.BOLLINGER_REVERSAL -> "Đường kẻ là dải Bollinger dưới. "
+                EntryStrategy.EMA_CROSS -> "Hai đường là EMA 12 (đậm màu) và EMA 26 (xám). "
+                EntryStrategy.BREAKOUT -> "Đường kẻ là đỉnh 20 nến trước. "
+            } + "Kéo ngang để xem nến cũ."
+        )
     }
 }
 
 private fun DrawScope.drawCandles(
     candles: List<Candle>,
     window: CandleWindow,
+    levels: List<DoubleArray>,
     trades: List<Trade>,
     selected: Int,
     tpRatio: Double,
@@ -188,6 +200,18 @@ private fun DrawScope.drawCandles(
             drawRect(WinGreen.copy(alpha = alpha), Offset(left, targetY), Size(zoneWidth, entryY - targetY))
             drawRect(LossRed.copy(alpha = alpha), Offset(left, entryY), Size(zoneWidth, stopY - entryY))
             drawLine(TextPrimary, Offset(left, entryY), Offset(left + zoneWidth, entryY), 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f)))
+        }
+
+        levels.forEachIndexed { line, values ->
+            val path = Path()
+            var drawing = false
+            for (index in visible.indices) {
+                val value = values[window.start + index]
+                if (value.isNaN()) continue
+                if (drawing) path.lineTo(x(index), y(value)) else path.moveTo(x(index), y(value))
+                drawing = true
+            }
+            drawPath(path, if (line == 0) Accent else TextSecondary, style = Stroke(1.5.dp.toPx()))
         }
 
         val bodyWidth = (slot * 0.7f).coerceAtLeast(1f)

@@ -3,8 +3,11 @@ package com.example.okxkelly.domain
 import com.example.okxkelly.alerts.mayHaveNewCandle
 import com.example.okxkelly.alerts.paperUpdateText
 import com.example.okxkelly.alerts.weeklyReportText
+import com.example.okxkelly.data.Backup
 import com.example.okxkelly.data.PaperSessionStore
+import com.example.okxkelly.data.StrategyConfig
 import com.example.okxkelly.data.model.Candle
+import com.example.okxkelly.ui.asPercentText
 import com.example.okxkelly.ui.tradesCsv
 import java.io.File
 import kotlin.math.exp
@@ -13,6 +16,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -146,6 +150,55 @@ class PaperEngineTest {
         assertFalse(waiting.mayHaveNewCandle(12 * interval - 1))
         assertTrue(waiting.mayHaveNewCandle(12 * interval))
         assertTrue(session().mayHaveNewCandle(0L))
+    }
+
+    @Test fun lossLimitEndsTheSessionAtTheTradeThatReachesIt() {
+        val candles = randomWalk(3_000)
+        val start = session(lastCandleTime = candles[200].timestamp)
+        val free = PaperEngine.advance(start, candles, interval)
+        val lowest = free.equity.min() / start.startCapital
+        assertTrue("the walk must lose money at some point", lowest < 1.0)
+        val limited = PaperEngine.advance(start.copy(maxLossRatio = 1.0 - lowest), candles, interval)
+        assertEquals(PaperEnd.LOSS_LIMIT, limited.end)
+        assertEquals(free.equity.take(limited.equity.size), limited.equity)
+        assertEquals(free.equity.min(), limited.capital, 1e-9)
+        assertNotNull(paperUpdateText(start, limited))
+    }
+
+    @Test fun backupMovesSessionsToAnotherStore() {
+        val candles = randomWalk(3_000)
+        val run = PaperEngine.advance(session(lastCandleTime = candles[200].timestamp), candles, interval)
+        val backup = Backup(StrategyConfig(tpPercent = "2,5", watchlist = setOf("ETH-USDT")), listOf(run), emptyList())
+        val read = Backup.parse(backup.toJson())
+        assertEquals(backup, read)
+
+        val store = PaperSessionStore(File(folder.root, "paper.json"))
+        assertTrue(store.start(session().copy(id = 5L)))
+        assertEquals(1, store.restore(read.sessions))
+        assertEquals("a second restore changes nothing", 0, store.restore(read.sessions))
+        assertEquals(listOf(5L, run.id), store.sessions.value.map { it.id })
+    }
+
+    @Test fun damagedBackupIsRejected() {
+        fun rejects(text: String) = assertThrows(IllegalArgumentException::class.java) { Backup.parse(text) }
+        rejects("hello")
+        rejects("{}")
+        val bad = Backup(StrategyConfig(), listOf(session().copy(bar = "7m")), emptyList())
+        rejects(bad.toJson())
+        rejects(Backup(StrategyConfig(instId = "../x"), emptyList(), emptyList()).toJson())
+    }
+
+    @Test fun exitGridRanksByTrainingAndMatchesASingleBacktest() {
+        val candles = randomWalk(3_000)
+        val rows = ExitGrid.run(candles, interval, 0.001, false, EntryStrategy.EMA_CROSS)
+        assertTrue(rows.size > 5)
+        assertEquals(rows.map { it.training.expectancy }.sortedDescending(), rows.map { it.training.expectancy })
+        assertTrue(rows.all { it.training.totalTrades >= ExitGrid.MIN_TRAINING_TRADES })
+        val best = rows.first()
+        val single = StrategyEvaluator.evaluate(candles, best.tpRatio, best.slRatio, interval, 0.001, false, EntryStrategy.EMA_CROSS)
+        assertEquals(single.validation, best.validation)
+        assertEquals("1.5", 0.015.asPercentText())
+        assertEquals("0.01", 0.0001.asPercentText())
     }
 
     @Test fun weeklyReportCountsOnlyRecentTrades() {
